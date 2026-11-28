@@ -16,6 +16,8 @@ export function buildJevRequest(
     apiKey: string;
     model?: string;
     baseUrl?: string;
+    /** Extra top-level body fields (e.g. `keep_alive` for a local ollama). */
+    extraBody?: Record<string, unknown>;
   },
   state: JevState,
   questions: JevQuestions,
@@ -31,6 +33,7 @@ export function buildJevRequest(
       model: params.model ?? DEFAULT_MODEL,
       state,
       questions,
+      ...params.extraBody,
     }),
   };
 }

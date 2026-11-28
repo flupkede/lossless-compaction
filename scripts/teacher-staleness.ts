@@ -28,6 +28,9 @@ const DEFAULTS = {
   minPass: 1,
   apiKey: 'ollama',
   timeoutMs: 600_000,
+  // a cold clef-mix load off a slow disk can exceed ollama's internal 5-minute
+  // runner-start window; once loaded, keep it resident for the whole run
+  keepAlive: '2h',
 } as const;
 
 interface WrappedRecord {
@@ -46,8 +49,13 @@ async function ask(
   model: string,
   state: TrainingRecord['state'],
   questions: TrainingRecord['questions'],
+  keepAlive?: string,
 ): Promise<Record<string, JevAnswer>> {
-  const request = buildJevRequest({ apiKey: DEFAULTS.apiKey, model, baseUrl: url }, state, questions);
+  const request = buildJevRequest(
+    { apiKey: DEFAULTS.apiKey, model, baseUrl: url, ...(keepAlive ? { extraBody: { keep_alive: keepAlive } } : {}) },
+    state,
+    questions,
+  );
   const response = await fetch(request.url, {
     method: request.method,
     headers: request.headers,
@@ -76,6 +84,7 @@ export async function main(argv: string[]): Promise<void> {
   const url = stringFlag('url') ?? DEFAULTS.url;
   const model = stringFlag('model') ?? DEFAULTS.model;
   const minPass = numberFlag('min-pass') ?? DEFAULTS.minPass;
+  const keepAlive = stringFlag('keep-alive') ?? DEFAULTS.keepAlive;
   const limit = numberFlag('limit');
 
   let wrapped: WrappedRecord[] = [];
@@ -148,7 +157,7 @@ export async function main(argv: string[]): Promise<void> {
     };
     const callIds = Object.keys(record.answers ?? {});
     if (Object.keys(record.questions ?? {}).length > 0) {
-      const answers = await ask(url, model, record.state, record.questions);
+      const answers = await ask(url, model, record.state, record.questions, keepAlive);
       for (const id of callIds) {
         const keepCall = noulOf(answers, `call_${id}`);
         const keepResult = noulOf(answers, `result_${id}`);
@@ -159,7 +168,7 @@ export async function main(argv: string[]): Promise<void> {
       }
     }
     if (record.messageQuestions && Object.keys(record.messageQuestions).length > 0) {
-      const answers = await ask(url, model, record.state, record.messageQuestions);
+      const answers = await ask(url, model, record.state, record.messageQuestions, keepAlive);
       labeledRecord.messageAnswers = {};
       for (const [id, noul] of Object.entries(record.messageAnswers ?? {})) {
         const relabeled = noulOf(answers, id);

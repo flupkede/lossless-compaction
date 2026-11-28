@@ -59,10 +59,12 @@ describe('teacher-staleness labeling', () => {
       ].join('\n') + '\n',
     );
     let calls = 0;
+    const bodies: string[] = [];
     vi.stubGlobal(
       'fetch',
-      vi.fn(async () => {
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
         calls += 1;
+        bodies.push(String(init?.body));
         return new Response(
           JSON.stringify({
             answers: {
@@ -82,6 +84,7 @@ describe('teacher-staleness labeling', () => {
     expect(lines).toHaveLength(1); // pass 0 skipped, pass 1 labeled
     expect(lines[0]).toMatchObject({ source: 'replay', answers: { t1: { keepCall: 0.2, keepResult: 0.1 } } });
     expect(lines[0].questions).toEqual(record.questions); // marked format preserved
+    expect(JSON.parse(bodies[0]!)).toMatchObject({ keep_alive: '2h' }); // model stays resident
     expect(calls).toBe(1);
 
     await main(['--in', inPath, '--out', outPath, '--url', 'http://teacher/v1/systemone', '--model', 'clef-mix']);
