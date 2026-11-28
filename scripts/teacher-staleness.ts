@@ -244,22 +244,6 @@ export async function main(argv: string[]): Promise<void> {
       (skippedTooBig > 0 ? `, ${skippedTooBig} over the ${MAX_REQUEST_CHARS}-char route cap (skipped)` : '') +
       ` -> ${outPath}`,
   );
-  if (labeled > 0) {
-    // unload the teacher so the machine (a shared game pc) gets its RAM back;
-    // keep_alive 0 answers this one request and releases the model
-    try {
-      await ask(
-        url,
-        model,
-        { context: 'unload', goal: '', history: [] },
-        { warm: { type: 'noul', instructions: 'unload' } },
-        '0',
-      );
-      console.log('teacher-staleness: teacher unloaded');
-    } catch {
-      console.log('teacher-staleness: could not unload the teacher (run: ollama stop ' + model + ')');
-    }
-  }
   await writeFile(
     join(dirname(outPath), 'staleness-manifest.json'),
     `${JSON.stringify({ generated: new Date().toISOString(), in: inPath, out: outPath, model, minPass, labeled, skipped, skippedEmpty, skippedTooBig }, null, 2)}\n`,
