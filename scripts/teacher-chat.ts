@@ -130,8 +130,13 @@ async function askChat(
   return answers;
 }
 
-/** Asks every question of one record; retries once so a single missed id in
- * a long reply does not sink the record. */
+/** Questions per chat request: a huge record (200+ questions) exhausts the
+ * reply budget mid-JSON, leaving most ids unanswered — batch like the
+ * systemone teacher does. */
+export const MAX_QUESTIONS_PER_CHAT_REQUEST = 50;
+
+/** Asks every question of one record in batches, retrying a batch once when
+ * the reply misses ids, so a long reply cannot sink the record. */
 async function askRecord(
   url: string,
   model: string,
@@ -141,17 +146,21 @@ async function askRecord(
 ): Promise<Record<string, JevAnswer>> {
   const merged: Record<string, JevAnswer> = {};
   const wanted = { ...record.questions, ...record.messageQuestions } as JevQuestions;
-  for (let attempt = 1; attempt <= 2; attempt++) {
-    const missing = Object.keys(wanted).filter((id) => merged[id] === undefined);
-    if (missing.length === 0) return merged;
-    const batchQuestions: JevQuestions = Object.fromEntries(
-      missing.map((id) => [id, wanted[id]!]),
-    );
-    const answers = await askChat(url, model, key, throttle, record.state, batchQuestions, record.keepThreshold);
-    Object.assign(merged, answers);
+  const ids = Object.keys(wanted);
+  for (let start = 0; start < ids.length; start += MAX_QUESTIONS_PER_CHAT_REQUEST) {
+    const batchIds = ids.slice(start, start + MAX_QUESTIONS_PER_CHAT_REQUEST);
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      const missing = batchIds.filter((id) => merged[id] === undefined);
+      if (missing.length === 0) break;
+      const batchQuestions: JevQuestions = Object.fromEntries(
+        missing.map((id) => [id, wanted[id]!]),
+      );
+      const answers = await askChat(url, model, key, throttle, record.state, batchQuestions, record.keepThreshold);
+      Object.assign(merged, answers);
+    }
   }
   const missing = Object.keys(wanted).filter((id) => merged[id] === undefined);
-  // the last attempt may have completed the set: only a real gap is an error
+  // a completing retry is a success: only a real gap is an error
   if (missing.length === 0) return merged;
   throw new Error(`chat teacher left ${missing.length} question(s) unanswered: ${missing[0]} …`);
 }
