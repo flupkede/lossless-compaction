@@ -18,7 +18,7 @@ import { dirname, join } from 'node:path';
 import { homedir } from 'node:os';
 import { buildJevRequest, parseJevResponse } from '../src/index.js';
 import { fnv1a } from './prepare-training.js';
-import type { JevAnswer, TrainingRecord } from '../src/index.js';
+import type { JevAnswer, JevQuestions, TrainingRecord } from '../src/index.js';
 
 const DEFAULTS = {
   in: join(homedir(), '.fast-compaction', 'training', 'opencode-records.jsonl'),
@@ -44,6 +44,11 @@ export function recordKey(record: TrainingRecord): string {
   return `${fnv1a(JSON.stringify(record.state))}-${fnv1a(JSON.stringify(record.questions))}`;
 }
 
+/** Ollama's /v1/systemone refuses text+schema above 64 KiB; the judge itself
+ * asks in batches of <= 12, so the teacher does too. */
+export const MAX_REQUEST_CHARS = 60_000;
+export const MAX_QUESTIONS_PER_REQUEST = 12;
+
 async function ask(
   url: string,
   model: string,
@@ -63,6 +68,49 @@ async function ask(
     signal: AbortSignal.timeout(DEFAULTS.timeoutMs),
   });
   return (await parseJevResponse(response.status, response.ok, await response.text())).answers;
+}
+
+/** Asks every question in batches that fit the route's request cap; the
+ * state is sent whole with each batch, exactly like the judge does. */
+export async function askBatched(
+  url: string,
+  model: string,
+  state: TrainingRecord['state'],
+  questions: TrainingRecord['questions'],
+  keepAlive?: string,
+): Promise<Record<string, JevAnswer>> {
+  const stateChars = JSON.stringify(state).length;
+  if (stateChars + 500 > MAX_REQUEST_CHARS) {
+    throw new Error(`state alone is ${stateChars} chars, over the ${MAX_REQUEST_CHARS} route cap`);
+  }
+  const merged: Record<string, JevAnswer> = {};
+  const keys = Object.keys(questions);
+  let batch: string[] = [];
+  let batchChars = 0;
+  const flush = async (): Promise<void> => {
+    if (batch.length === 0) return;
+    const batchQuestions: JevQuestions = Object.fromEntries(
+      batch.map((key) => [key, questions[key]!]),
+    );
+    const answers = await ask(url, model, state, batchQuestions, keepAlive);
+    for (const key of batch) {
+      const answer = answers[key];
+      if (answer === undefined) throw new Error(`teacher left ${key} unanswered`);
+      merged[key] = answer;
+    }
+    batch = [];
+    batchChars = 0;
+  };
+  for (const key of keys) {
+    const questionChars = key.length + JSON.stringify(questions[key]).length + 4;
+    if (batch.length > 0 && (batch.length >= MAX_QUESTIONS_PER_REQUEST || batchChars + questionChars > MAX_REQUEST_CHARS - stateChars)) {
+      await flush();
+    }
+    batch.push(key);
+    batchChars += questionChars;
+  }
+  await flush();
+  return merged;
 }
 
 export function noulOf(answers: Record<string, JevAnswer>, key: string): number | undefined {
@@ -131,6 +179,7 @@ export async function main(argv: string[]): Promise<void> {
   let labeled = 0;
   let skipped = 0;
   let skippedEmpty = 0;
+  let skippedTooBig = 0;
   for (const row of candidates) {
     if (limit !== undefined && labeled >= limit) break;
     const record = row.record;
@@ -155,9 +204,15 @@ export async function main(argv: string[]): Promise<void> {
       source: 'replay',
       answers: {},
     };
+    // a state over the route cap can never be asked faithfully on the game pc
+    // (the live judge's shim has no such cap) — skip it measurably
+    if (JSON.stringify(record.state).length + 500 > MAX_REQUEST_CHARS) {
+      skippedTooBig += 1;
+      continue;
+    }
     const callIds = Object.keys(record.answers ?? {});
     if (Object.keys(record.questions ?? {}).length > 0) {
-      const answers = await ask(url, model, record.state, record.questions, keepAlive);
+      const answers = await askBatched(url, model, record.state, record.questions, keepAlive);
       for (const id of callIds) {
         const keepCall = noulOf(answers, `call_${id}`);
         const keepResult = noulOf(answers, `result_${id}`);
@@ -168,7 +223,7 @@ export async function main(argv: string[]): Promise<void> {
       }
     }
     if (record.messageQuestions && Object.keys(record.messageQuestions).length > 0) {
-      const answers = await ask(url, model, record.state, record.messageQuestions, keepAlive);
+      const answers = await askBatched(url, model, record.state, record.messageQuestions, keepAlive);
       labeledRecord.messageAnswers = {};
       for (const [id, noul] of Object.entries(record.messageAnswers ?? {})) {
         const relabeled = noulOf(answers, id);
@@ -186,6 +241,7 @@ export async function main(argv: string[]): Promise<void> {
   console.log(
     `teacher-staleness: ${labeled} labeled, ${skipped} already done` +
       (skippedEmpty > 0 ? `, ${skippedEmpty} empty (not relabeled)` : '') +
+      (skippedTooBig > 0 ? `, ${skippedTooBig} over the ${MAX_REQUEST_CHARS}-char route cap (skipped)` : '') +
       ` -> ${outPath}`,
   );
   if (labeled > 0) {
@@ -206,7 +262,7 @@ export async function main(argv: string[]): Promise<void> {
   }
   await writeFile(
     join(dirname(outPath), 'staleness-manifest.json'),
-    `${JSON.stringify({ generated: new Date().toISOString(), in: inPath, out: outPath, model, minPass, labeled, skipped, skippedEmpty }, null, 2)}\n`,
+    `${JSON.stringify({ generated: new Date().toISOString(), in: inPath, out: outPath, model, minPass, labeled, skipped, skippedEmpty, skippedTooBig }, null, 2)}\n`,
     'utf8',
   );
 }
