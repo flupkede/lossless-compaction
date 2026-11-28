@@ -25,6 +25,7 @@
     "replay": "tsx scripts/replay-training.ts",
     "prepare-training": "tsx scripts/prepare-training.ts",
     "agreement": "tsx scripts/agreement-test.ts",
+    "teacher-staleness": "tsx scripts/teacher-staleness.ts",
     "demo": "tsx examples/demo.ts",
     "typecheck:hooks": "tsc -p tsconfig.hooks.json",
     "typecheck:plugin": "tsc -p tsconfig.plugin.json",
