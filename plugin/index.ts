@@ -47,10 +47,17 @@ interface PluginOptions extends CompactOptions {
   exhaustionRatio?: number;
   /** Structural decay: a stored message that has survived more than this many
    * repeat passes is dropped from the stored list before judging, so old
-   * sections fall away even though the judge re-keeps what it kept. The first
+   * sections fall away even though the judge re-keeps what it kept. Expiry
+   * only reaches messages whose kept call material the judge held with a
+   * probability below `decayKeepProbFloor` — confidently kept calls and
+   * prose (no probability) never expire structurally. The first
    * `preserveStartMessages` stored messages (the task frame) are exempt. 0
    * disables; ships off until a live e2e proves it harmless. */
   decayPasses?: number;
+  /** Keep-confidence floor for structural decay: a stored message can only
+   * expire past `decayPasses` when the judge kept its call material with a
+   * probability below this. Default 0.7. */
+  decayKeepProbFloor?: number;
   floodWindowMs?: number;
   floodMinCompactions?: number;
   floodMinCallsSinceCompact?: number;
@@ -100,6 +107,7 @@ export default Plugin.define({
       minReductionRatio,
       exhaustionRatio,
       decayPasses,
+      decayKeepProbFloor,
       apiKey,
       floodWindowMs,
       floodMinCompactions,
@@ -142,6 +150,8 @@ export default Plugin.define({
     const floor = minReductionRatio ?? DEFAULTS.minReductionRatio;
     const exhaustion = exhaustionRatio ?? DEFAULTS.exhaustionRatio;
     const decay = decayPasses ?? 0;
+    const probFloor =
+      typeof decayKeepProbFloor === 'number' && decayKeepProbFloor > 0 ? decayKeepProbFloor : 0.7;
     const storeKey = (sessionID: string) => `session/${sessionID}`;
     const num = (value: unknown, fallback: number) =>
       typeof value === 'number' && Number.isFinite(value) ? value : fallback;
@@ -189,20 +199,28 @@ export default Plugin.define({
         const hadStored = storedList !== undefined;
         const resolved = resolveOptions(compactOptions);
         // Structural decay: age every stored message by one pass, then drop the
-        // ones older than decayPasses (the judge re-keeps whatever it kept, so
-        // without this old sections never fall away). The task frame
-        // (first preserveStartMessages stored messages) is exempt.
+        // ones older than decayPasses — but only those the judge held
+        // reluctantly (kept call probability below the floor). Confidently
+        // kept calls and prose (no probability) never expire structurally:
+        // if the message is needed for the context, it stays. The task frame
+        // (first preserveStartMessages stored messages) is exempt regardless.
         const ages = (storedList?.ages ?? []).map((age) => age + 1);
+        const probs = storedList?.probs ?? [];
         let expired = 0;
         const keptWithAge = storedList
           ? storedList.messages
-              .map((message, i) => ({ message, age: ages[i] }))
+              .map((message, i) => ({ message, age: ages[i], prob: probs[i] }))
               .filter(
-                (_, i) => decay <= 0 || i < resolved.preserveStartMessages || ages[i] <= decay,
+                (_, i) =>
+                  decay <= 0 ||
+                  i < resolved.preserveStartMessages ||
+                  ages[i] <= decay ||
+                  (probs[i] ?? 1) >= probFloor,
               )
           : undefined;
         const stored = keptWithAge?.map((entry) => entry.message);
         const storedAges = keptWithAge?.map((entry) => entry.age) ?? [];
+        const storedProbs = keptWithAge?.map((entry) => entry.prob);
         if (storedList) expired = storedList.messages.length - (stored?.length ?? 0);
         const pass = (storedList?.pass ?? -1) + 1;
         const previouslyKept = stored?.length ?? 0;
@@ -297,9 +315,32 @@ export default Plugin.define({
         const keptAges = keptSource.map((index) =>
           index < storedAges.length ? storedAges[index] : 0,
         );
+        // per-message keep confidence for the next pass's decay decision:
+        // the highest probability among the call material this message kept
+        // this pass; pinned/prose messages carry their previous confidence
+        const probByMessage = new Map<number, number>();
+        const callById = new Map(calls.map((call) => [call.id, call]));
+        for (const decision of result.decisions) {
+          if (decision.action === 'drop_call') continue;
+          const call = callById.get(decision.id);
+          if (!call) continue;
+          const prob = Math.max(
+            decision.keepCall,
+            decision.action === 'keep' ? decision.keepResult : 0,
+          );
+          for (const index of [call.callIndex, call.resultIndex]) {
+            probByMessage.set(index, Math.max(probByMessage.get(index) ?? 0, prob));
+          }
+        }
+        const keptProbs = keptSource.map(
+          (index) =>
+            probByMessage.get(index) ??
+            (index < (storedProbs?.length ?? 0) ? storedProbs?.[index] : undefined),
+        );
         await ctx.storage.set(storeKey(event.sessionID), {
           messages: kept,
           ages: keptAges,
+          probs: keptProbs,
           pass,
         } as unknown as Parameters<typeof ctx.storage.set>[1]);
         event.result = { summary: markerSummary(result.stats) };

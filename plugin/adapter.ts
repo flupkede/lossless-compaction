@@ -185,13 +185,16 @@ export function isMarkerSummary(message: OcMessage): boolean {
 }
 
 /** Stored compaction state: the kept verbatim list plus, per message, how many
- * compaction passes it has survived (structural decay bookkeeping), and how
- * many compactions produced this list (`pass`; 0 = first). Legacy entries are
- * bare message arrays and load with age 0, pass 0. */
+ * compaction passes it has survived (structural decay bookkeeping), how many
+ * compactions produced this list (`pass`; 0 = first), and per message the
+ * judge's keep confidence for its kept call material (undefined for prose —
+ * prose has no probability and is never structurally expired). Legacy entries
+ * are bare message arrays and load with age 0, pass 0, no probs. */
 export interface StoredList {
   messages: OcMessage[];
   ages: number[];
   pass: number;
+  probs?: (number | undefined)[];
 }
 
 export function loadStoredList(raw: unknown): StoredList | undefined {
@@ -199,10 +202,14 @@ export function loadStoredList(raw: unknown): StoredList | undefined {
   if (raw && typeof raw === 'object' && Array.isArray((raw as StoredList).messages)) {
     const list = raw as StoredList;
     const ages = Array.isArray(list.ages) ? list.ages : [];
+    const probs = Array.isArray(list.probs) ? list.probs : [];
     return {
       messages: list.messages,
       ages: list.messages.map((_, i) => (typeof ages[i] === 'number' ? ages[i] : 0)),
       pass: typeof list.pass === 'number' ? list.pass : 0,
+      probs: list.messages.map((_, i) =>
+        typeof probs[i] === 'number' ? (probs[i] as number) : undefined,
+      ),
     };
   }
   return undefined;

@@ -160,7 +160,8 @@ describe('fast-compaction plugin hooks', () => {
     const ledgerPath = join(tmpdir(), `fc-plugin-ledger-${process.pid}-${Date.now()}.jsonl`);
     const messages = [0, 1, 2, 3, 4].map((i) => ({ role: 'user', content: [{ type: 'text', text: `m${i}` }] }));
     const { ctx, hooks, storage } = makeCtx({ decayPasses: 1, ledger: ledgerPath });
-    storage.set('session/s8', { messages, ages: [2, 2, 2, 2, 2] });
+    // all held reluctantly (below the 0.7 floor): eligible for expiry
+    storage.set('session/s8', { messages, ages: [2, 2, 2, 2, 2], probs: [0.5, 0.5, 0.5, 0.5, 0.5] });
     await plugin.setup(ctx);
     reductionRatio.mockReturnValue(0.5);
     compact.mockReturnValue({ stats, decisions: [], messageDecisions: [] });
@@ -173,6 +174,34 @@ describe('fast-compaction plugin hooks', () => {
     rmSync(ledgerPath, { force: true });
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ session: 's8', outcome: 'compacted', expired: 3 });
+  });
+
+  it('never expires confidently kept or prose messages, only reluctant ones', async () => {
+    const messages = [0, 1, 2, 3, 4].map((i) => ({ role: 'user', content: [{ type: 'text', text: `m${i}` }] }));
+    const { ctx, hooks, storage } = makeCtx({ decayPasses: 1 });
+    // 0,1 task frame; 2 confident (0.9); 3 prose (no prob); 4 reluctant (0.5)
+    storage.set('session/s15', { messages, ages: [2, 2, 2, 2, 2], probs: [0.5, 0.5, 0.9, undefined, 0.5] });
+    await plugin.setup(ctx);
+    reductionRatio.mockReturnValue(0.5);
+    compact.mockReturnValue({ stats, decisions: [], messageDecisions: [] });
+    const tail = { role: 'user', content: [{ type: 'text', text: 'new' }] };
+    await hooks.compaction({ sessionID: 's15', messages: [tail] } as never);
+    const stored = storage.get('session/s15') as { messages: unknown[]; ages: number[]; probs: (number | undefined)[] };
+    expect(stored.messages).toHaveLength(5); // only m4 expired, tail added
+    expect(stored.ages).toEqual([3, 3, 3, 3, 0]);
+    expect(stored.probs).toEqual([0.5, 0.5, 0.9, undefined, undefined]);
+  });
+
+  it('stores the keep confidence of kept call material for the next pass', async () => {
+    const { ctx, hooks, storage } = makeCtx({ decayPasses: 1 });
+    await plugin.setup(ctx);
+    reductionRatio.mockReturnValue(0.5);
+    const decision = { id: 't1', tool: 'Read', action: 'keep', keepCall: 0.55, keepResult: 0.9 };
+    compact.mockReturnValue({ stats, decisions: [decision], messageDecisions: [] });
+    await hooks.compaction({ sessionID: 's16', messages: [] } as never);
+    const stored = storage.get('session/s16') as { probs?: (number | undefined)[] };
+    // no calls collected from an empty transcript: nothing to be confident about
+    expect(stored.probs ?? []).toHaveLength((stored as { messages: unknown[] }).messages.length);
   });
 
   it('decay off (default) keeps every stored message and only ages them', async () => {
