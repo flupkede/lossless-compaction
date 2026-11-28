@@ -89,8 +89,13 @@ def main() -> None:
     trainer = train_on_responses_only(
         trainer, instruction_part="<|im_start|>user\n",
         response_part="<|im_start|>assistant\n")
-    ckpt = args.out if os.path.isdir(args.out) and any(
-        d.startswith("checkpoint-") for d in os.listdir(args.out)) else None
+    # resume needs the checkpoint SUBDIR: passing the out root makes Trainer
+    # look for trainer_state.json there and crash with FileNotFoundError
+    ckpt = None
+    if os.path.isdir(args.out):
+        ckpts = [d for d in os.listdir(args.out) if d.startswith("checkpoint-")]
+        if ckpts:
+            ckpt = os.path.join(args.out, max(ckpts, key=lambda d: int(d.split("-")[1])))
     trainer.train(resume_from_checkpoint=ckpt)
     if val:
         trainer.evaluate()
