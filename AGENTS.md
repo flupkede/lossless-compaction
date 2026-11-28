@@ -23,3 +23,14 @@ Repo instruction doc. Vendor-named variants (`CLAUDE.md`) mean the same.
 - Hosts own the thresholds: in Zed/ACP the HOST initiates compaction and the plugin only intercepts (`compactAtPercent` governs the plugin's own auto path only; `$.session.compact` is refused in SDK mode). The fixed per-request block (system prompt + tool schemas) must stay well under the compaction trigger — when it exceeds the trigger, context can never drop below it and the plugin re-fires every turn (the Oct-21 treadmill: 122.5k fixed block vs 120k trigger). Same law for the irreducible transcript in opencode: a repeat pass below `exhaustionRatio` (0.02) drops the stored list and takes the native summary — the context hook's restore otherwise keeps the context above the trigger forever (Nov-20: 152/228 ledger rows were such spins, 5–15 s judge each).
 - One reload per release; after shipping, measure the first real compaction in the ledger (ms/requests/ratio) instead of trusting the diff.
 
+## Current Plan — decay for kept messages (Nov 28)
+
+Null measurement: median repeat-pass reduction in `opencode-ledger.jsonl` is 1% (322 rows) — the judge re-keeps what it kept because its decision is a function of the call's own content, which never changes; no input marks "previously kept" or the current task. Stages:
+
+1. **Structural expiry** (ZBook, no game pc): pass-TTL — each stored message ages one pass and drops after `decayPasses` survived repeat passes (task frame exempt), implemented in `plugin/index.ts` + `StoredList` in `plugin/adapter.ts`; option `decayPasses`, default 0 (off), ledger row carries `expired`. Ship only after a live e2e shows repeat-pass reduction rising without first-pass harm.
+2. **Staleness signal** (ZBook): `questionsFor`/`questionForEntry` (src/compact.ts) carry "previously kept, N passes ago"; state carries a short current-task summary. Measure against the existing judge via replay before any retraining.
+3. **Staleness dataset** (ZBook): the 3,316 stored records are synthetic replays without session repeats — no decay examples. Extract repeat-pass situations (kept in pass k, re-asked in pass k+1) from real opencode session transcripts in `~/.local/share/opencode/storage` into a teacher-input file.
+4. **Teacher round** (game pc): clef-flash labels the staleness examples, fine-tune, quant ladder, `npm run agreement` — scripted as one runbook so a powered-on PC needs an hour, not a day.
+5. Acceptance: repeat-pass median reduction structurally above the 1% null, first-pass ratios unchanged, ledger carries the evidence.
+
+

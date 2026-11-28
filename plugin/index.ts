@@ -12,7 +12,7 @@ import {
   resolveOptions,
 } from 'fast-compaction';
 import type { CompactOptions, JevAsker, JevQuestions, JevResponse, JevState } from 'fast-compaction';
-import { applyOcDecisions, markerSummary, restoreMessages, toFcMessages, type OcMessage } from './adapter.js';
+import { applyOcDecisions, loadStoredList, markerSummary, restoreMessages, toFcMessages, type OcMessage } from './adapter.js';
 import {
   FLOOD_DEFAULTS,
   freshLoop,
@@ -44,6 +44,12 @@ interface PluginOptions extends CompactOptions {
    * stands, so the context hook stops re-inflating the context above the
    * host's compaction trigger. 0 disables. */
   exhaustionRatio?: number;
+  /** Structural decay: a stored message that has survived more than this many
+   * repeat passes is dropped from the stored list before judging, so old
+   * sections fall away even though the judge re-keeps what it kept. The first
+   * `preserveStartMessages` stored messages (the task frame) are exempt. 0
+   * disables; ships off until a live e2e proves it harmless. */
+  decayPasses?: number;
   floodWindowMs?: number;
   floodMinCompactions?: number;
   floodMinCallsSinceCompact?: number;
@@ -87,6 +93,7 @@ export default Plugin.define({
       ollamaUrl,
       minReductionRatio,
       exhaustionRatio,
+      decayPasses,
       apiKey,
       floodWindowMs,
       floodMinCompactions,
@@ -121,6 +128,7 @@ export default Plugin.define({
     };
     const floor = minReductionRatio ?? DEFAULTS.minReductionRatio;
     const exhaustion = exhaustionRatio ?? DEFAULTS.exhaustionRatio;
+    const decay = decayPasses ?? 0;
     const storeKey = (sessionID: string) => `session/${sessionID}`;
     const num = (value: unknown, fallback: number) =>
       typeof value === 'number' && Number.isFinite(value) ? value : fallback;
@@ -164,7 +172,21 @@ export default Plugin.define({
       const loop = loopOf(event.sessionID);
       recordCompaction(loop);
       try {
-        const stored = (await ctx.storage.get(storeKey(event.sessionID))) as OcMessage[] | undefined;
+        const storedList = loadStoredList(await ctx.storage.get(storeKey(event.sessionID)));
+        const hadStored = storedList !== undefined;
+        const resolved = resolveOptions(compactOptions);
+        // Structural decay: age every stored message by one pass, then drop the
+        // ones older than decayPasses (the judge re-keeps whatever it kept, so
+        // without this old sections never fall away). The task frame
+        // (first preserveStartMessages stored messages) is exempt.
+        const ages = (storedList?.ages ?? []).map((age) => age + 1);
+        let expired = 0;
+        const stored = storedList
+          ? storedList.messages.filter(
+              (_, i) => decay <= 0 || i < resolved.preserveStartMessages || ages[i] <= decay,
+            )
+          : undefined;
+        if (storedList) expired = storedList.messages.length - (stored?.length ?? 0);
         const incoming = (
           stored ? restoreMessages(stored, event.messages as OcMessage[]) : event.messages
         ) as OcMessage[];
@@ -175,7 +197,7 @@ export default Plugin.define({
         // summary is real and may beat a near-nothing reduction. Once storage
         // exists the summary is overridden by the context hook's restore, so
         // rejecting progress would pin the context at the old size forever.
-        if (stored === undefined && ratio < floor) {
+        if (!hadStored && ratio < floor) {
           // tolerateRequestFailures turns a dead judge into ratio 0 here: log
           // the stats so requests:0 (judge down) is separable from few candidates
           ledger_({
@@ -198,7 +220,7 @@ export default Plugin.define({
         // session: drop the stored list (the restore stops, the context
         // genuinely shrinks) and let the native summary stand. Partial passes
         // still owe candidates to the next pass and never count as exhausted.
-        if (stored !== undefined && exhaustion > 0 && ratio < exhaustion && !(result.stats.partial ?? false)) {
+        if (hadStored && exhaustion > 0 && ratio < exhaustion && !(result.stats.partial ?? false)) {
           ledger_({
             ts: new Date().toISOString(),
             session: event.sessionID,
@@ -213,7 +235,6 @@ export default Plugin.define({
           await ctx.storage.remove(storeKey(event.sessionID));
           return;
         }
-        const resolved = resolveOptions(compactOptions);
         const calls = collectToolCalls(
           fc,
           resolved.preserveRecentMessages,
@@ -227,7 +248,26 @@ export default Plugin.define({
           resolved.truncateHeadChars,
           result.messageDecisions,
         );
-        await ctx.storage.set(storeKey(event.sessionID), kept as unknown as Parameters<typeof ctx.storage.set>[1]);
+        // carry the (already incremented) age of surviving stored messages to
+        // the new list; freshly kept tail messages start at age 0
+        const ageByObj = new Map<unknown, number>();
+        const ageById = new Map<string, number>();
+        if (storedList) {
+          for (const [i, message] of storedList.messages.entries()) {
+            ageByObj.set(message, ages[i]);
+            if (typeof message.id === 'string') ageById.set(message.id, ages[i]);
+          }
+        }
+        const keptAges = kept.map(
+          (message) =>
+            (typeof message.id === 'string' ? ageById.get(message.id) : undefined) ??
+            ageByObj.get(message) ??
+            0,
+        );
+        await ctx.storage.set(storeKey(event.sessionID), {
+          messages: kept,
+          ages: keptAges,
+        } as unknown as Parameters<typeof ctx.storage.set>[1]);
         event.result = { summary: markerSummary(result.stats) };
         ledger_({
           ts: new Date().toISOString(),
@@ -239,6 +279,7 @@ export default Plugin.define({
           kept: result.stats.messagesAfter,
           before: result.stats.messagesBefore,
           partial: result.stats.partial ?? false,
+          ...(expired > 0 ? { expired } : {}),
         });
       } catch (error) {
         ledger_({
@@ -253,9 +294,9 @@ export default Plugin.define({
 
     await ctx.session.hook('context', async (event) => {
       try {
-        const stored = (await ctx.storage.get(storeKey(event.sessionID))) as unknown;
-        if (!Array.isArray(stored)) return;
-        event.messages = restoreMessages(stored as OcMessage[], event.messages as OcMessage[]) as typeof event.messages;
+        const list = loadStoredList(await ctx.storage.get(storeKey(event.sessionID)));
+        if (!list) return;
+        event.messages = restoreMessages(list.messages, event.messages as OcMessage[]) as typeof event.messages;
       } catch {
         // storage failure must never break the model call
       }

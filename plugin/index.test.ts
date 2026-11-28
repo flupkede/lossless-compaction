@@ -156,6 +156,51 @@ describe('fast-compaction plugin hooks', () => {
     });
   });
 
+  it('expires aged stored messages beyond decayPasses, keeping the task frame', async () => {
+    const ledgerPath = join(tmpdir(), `fc-plugin-ledger-${process.pid}-${Date.now()}.jsonl`);
+    const messages = [0, 1, 2, 3, 4].map((i) => ({ role: 'user', content: [{ type: 'text', text: `m${i}` }] }));
+    const { ctx, hooks, storage } = makeCtx({ decayPasses: 1, ledger: ledgerPath });
+    storage.set('session/s8', { messages, ages: [2, 2, 2, 2, 2] });
+    await plugin.setup(ctx);
+    reductionRatio.mockReturnValue(0.5);
+    compact.mockReturnValue({ stats, decisions: [], messageDecisions: [] });
+    const tail = { role: 'user', content: [{ type: 'text', text: 'new' }] };
+    await hooks.compaction({ sessionID: 's8', messages: [tail] } as never);
+    const stored = storage.get('session/s8') as { messages: unknown[]; ages: number[] };
+    expect(stored.messages).toHaveLength(3); // two start-exempt + the tail
+    expect(stored.ages).toEqual([3, 3, 0]);
+    const rows = readFileSync(ledgerPath, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+    rmSync(ledgerPath, { force: true });
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ session: 's8', outcome: 'compacted', expired: 3 });
+  });
+
+  it('decay off (default) keeps every stored message and only ages them', async () => {
+    const messages = [0, 1, 2].map((i) => ({ role: 'user', content: [{ type: 'text', text: `m${i}` }] }));
+    const { ctx, hooks, storage } = makeCtx();
+    storage.set('session/s9', { messages, ages: [1, 1, 1] });
+    await plugin.setup(ctx);
+    reductionRatio.mockReturnValue(0.5);
+    compact.mockReturnValue({ stats, decisions: [], messageDecisions: [] });
+    await hooks.compaction({ sessionID: 's9', messages: [] } as never);
+    const stored = storage.get('session/s9') as { messages: unknown[]; ages: number[] };
+    expect(stored.messages).toHaveLength(3);
+    expect(stored.ages).toEqual([2, 2, 2]);
+  });
+
+  it('context hook restores the wrapper shape and drops the marker', async () => {
+    const stored = [{ id: 'm1', role: 'user', content: [{ type: 'text', text: 'kept' }] }];
+    const { ctx, hooks } = makeCtx({}, new Map([['session/s10', { messages: stored, ages: [1] }]]));
+    await plugin.setup(ctx);
+    const fresh = { id: 'm2', role: 'user', content: [{ type: 'text', text: 'new' }] };
+    const marker = { role: 'user', content: [{ type: 'text', text: '[fast-compaction] compacted' }] };
+    const event = { sessionID: 's10', messages: [marker, fresh] };
+    await hooks.context(event as never);
+    expect(event.messages).toHaveLength(2);
+    expect(event.messages[0]).toBe(stored[0]);
+    expect(event.messages[1]).toBe(fresh);
+  });
+
   it('keeps the native summary when the judge throws', async () => {
     const { ctx, hooks, storage } = makeCtx();
     await plugin.setup(ctx);

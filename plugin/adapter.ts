@@ -177,6 +177,27 @@ export function isMarkerSummary(message: OcMessage): boolean {
   return message.role === 'user' && textOf(partsOf(message)).startsWith(SUMMARY_PREFIX);
 }
 
+/** Stored compaction state: the kept verbatim list plus, per message, how many
+ * compaction passes it has survived (structural decay bookkeeping). Legacy
+ * entries are bare message arrays and load with age 0. */
+export interface StoredList {
+  messages: OcMessage[];
+  ages: number[];
+}
+
+export function loadStoredList(raw: unknown): StoredList | undefined {
+  if (Array.isArray(raw)) return { messages: raw, ages: raw.map(() => 0) };
+  if (raw && typeof raw === 'object' && Array.isArray((raw as StoredList).messages)) {
+    const list = raw as StoredList;
+    const ages = Array.isArray(list.ages) ? list.ages : [];
+    return {
+      messages: list.messages,
+      ages: list.messages.map((_, i) => (typeof ages[i] === 'number' ? ages[i] : 0)),
+    };
+  }
+  return undefined;
+}
+
 /** Stored verbatim list + everything new; markers and id duplicates dropped;
  * stored media parts revived from the matching live message (real Asset
  * instances — see reviveMedia); tail messages pass through by reference. */
