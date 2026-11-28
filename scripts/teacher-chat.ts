@@ -30,8 +30,8 @@ const DEFAULTS = {
   timeoutMs: 600_000,
   // the whole record (state + questions) can be huge; skip what will not fit
   maxRequestChars: 400_000,
-  // hard rate limit on the bifrost gateway
-  minRequestIntervalMs: 340,
+  // hard rate limit on the bifrost gateway (user directive: 2 req/s)
+  minRequestIntervalMs: 500,
 } as const;
 
 /** The bifrost API key from opencode's credential store (active row). */
