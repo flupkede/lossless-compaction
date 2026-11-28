@@ -102,6 +102,10 @@ export function applyOcDecisions(
   calls: readonly ToolCall[],
   headChars: number,
   messageDecisions: readonly MessageDecision[] = [],
+  /** When given, receives the source index in `messages` for every kept
+   * message, in kept order — exact positional mapping for callers that track
+   * per-message state (ages); cloning inside this function breaks identity. */
+  keptSourceIndices?: number[],
 ): OcMessage[] {
   const byId = new Map(calls.map((call) => [call.id, call]));
   const actions = new Map<string, CallDecision['action']>();
@@ -121,6 +125,7 @@ export function applyOcDecisions(
       );
     if (!touched) {
       kept.push(message);
+      keptSourceIndices?.push(index);
       continue;
     }
     if (proseDroppedHere) {
@@ -129,6 +134,7 @@ export function applyOcDecisions(
       );
       if (callsLeft.length === 0) continue;
       kept.push({ ...message, content: callsLeft });
+      keptSourceIndices?.push(index);
       continue;
     }
     let changed = false;
@@ -156,6 +162,7 @@ export function applyOcDecisions(
     if (message.role === 'assistant' && !meaningful) continue;
     if (content.length === 0) continue;
     kept.push(changed ? { ...message, content } : message);
+    keptSourceIndices?.push(index);
   }
   return kept;
 }

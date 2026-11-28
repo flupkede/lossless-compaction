@@ -67,7 +67,7 @@ export function toFineTuneExamples(record: TrainingRecord): FineTuneExample[] {
 }
 
 /** FNV-1a: cheap deterministic hash for the stable train/val split. */
-function fnv1a(text: string): number {
+export function fnv1a(text: string): number {
   let hash = 0x811c9dc5;
   for (let i = 0; i < text.length; i++) {
     hash ^= text.charCodeAt(i);

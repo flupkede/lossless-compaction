@@ -281,28 +281,21 @@ export default Plugin.define({
           resolved.strip,
           resolved.preserveStartMessages,
         );
+        const keptSource: number[] = [];
         const kept = applyOcDecisions(
           incoming,
           result.decisions,
           calls,
           resolved.truncateHeadChars,
           result.messageDecisions,
+          keptSource,
         );
-        // carry the (already incremented) age of surviving stored messages to
-        // the new list; freshly kept tail messages start at age 0
-        const ageByObj = new Map<unknown, number>();
-        const ageById = new Map<string, number>();
-        if (storedList) {
-          for (const [i, message] of storedList.messages.entries()) {
-            ageByObj.set(message, ages[i]);
-            if (typeof message.id === 'string') ageById.set(message.id, ages[i]);
-          }
-        }
-        const keptAges = kept.map(
-          (message) =>
-            (typeof message.id === 'string' ? ageById.get(message.id) : undefined) ??
-            ageByObj.get(message) ??
-            0,
+        // exact positional age carry-over: keptSource holds each kept
+        // message's index in `incoming`, and the stored body occupies the
+        // first stored.length positions — cloning inside applyOcDecisions
+        // (touched or media-bearing messages) cannot silently reset an age
+        const keptAges = keptSource.map((index) =>
+          index < storedAges.length ? storedAges[index] : 0,
         );
         await ctx.storage.set(storeKey(event.sessionID), {
           messages: kept,

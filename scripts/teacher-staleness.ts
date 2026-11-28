@@ -17,6 +17,7 @@ import { appendFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { homedir } from 'node:os';
 import { buildJevRequest, parseJevResponse } from '../src/index.js';
+import { fnv1a } from './prepare-training.js';
 import type { JevAnswer, TrainingRecord } from '../src/index.js';
 
 const DEFAULTS = {
@@ -34,15 +35,6 @@ interface WrappedRecord {
   pass?: number;
   previouslyKept?: number;
   record: TrainingRecord;
-}
-
-function fnv1a(text: string): number {
-  let hash = 0x811c9dc5;
-  for (let i = 0; i < text.length; i++) {
-    hash ^= text.charCodeAt(i);
-    hash = Math.imul(hash, 0x01000193) >>> 0;
-  }
-  return hash >>> 0;
 }
 
 export function recordKey(record: TrainingRecord): string {
