@@ -151,6 +151,8 @@ async function askRecord(
     Object.assign(merged, answers);
   }
   const missing = Object.keys(wanted).filter((id) => merged[id] === undefined);
+  // the last attempt may have completed the set: only a real gap is an error
+  if (missing.length === 0) return merged;
   throw new Error(`chat teacher left ${missing.length} question(s) unanswered: ${missing[0]} …`);
 }
 
