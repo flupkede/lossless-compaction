@@ -20,6 +20,8 @@ import {
   parseJevResponse,
    reductionRatio,
    resolveOptions,
+   questionsFor,
+   questionForEntry,
    transcriptTokens,
    type HistoryToolCall,
   type JevAsker,
@@ -1202,5 +1204,82 @@ describe('HTTP client', () => {
     await expect(
       compactMessages(transcript(), { apiKey: '', preserveRecentMessages: 1 }),
     ).rejects.toThrow(/TYPESAFE_API_KEY/);
+  });
+});
+
+describe('staleness signal', () => {
+  const toolCall: ToolCall = {
+    id: 't1',
+    tool_use_id: 'tool-1',
+    tool: 'Read',
+    input: {},
+    callIndex: 1,
+    resultIndex: 2,
+    resultChars: 1200,
+    isError: false,
+    pinned: false,
+  };
+
+  it('questionsFor marks the age of a previously kept call', () => {
+    expect(questionsFor(toolCall).call_t1.instructions).not.toContain('kept by an earlier compaction');
+    expect(questionsFor(toolCall, 1).call_t1.instructions).toContain('kept by an earlier compaction one pass ago');
+    expect(questionsFor(toolCall, 3).result_t1.instructions).toContain('kept by an earlier compaction 3 passes ago');
+  });
+
+  it('questionForEntry marks the age of a previously kept message', () => {
+    const entry = { i: 4, role: 'assistant' as const, text: 'prose' };
+    expect(questionForEntry(entry).msg_4.instructions).not.toContain('kept by an earlier compaction');
+    expect(questionForEntry(entry, 2).msg_4.instructions).toContain('kept by an earlier compaction 2 passes ago');
+  });
+
+  it('compact threads keptAges into the judge questions', async () => {
+    const seen: JevQuestions[] = [];
+    const asker: JevAsker = {
+      async ask(_state, questions) {
+        seen.push(questions);
+        return {
+          answers: Object.fromEntries(
+            Object.keys(questions).map((key) => [key, { type: 'noul' as const, noul: 0.9 }]),
+          ),
+        };
+      },
+    };
+    const messages = transcript();
+    // tool-1 lives at index 1 (age 2), tool-2 at 4 (age 1), tool-3 at 6 (fresh)
+    const keptAges: (number | undefined)[] = [
+      undefined, 2, 2, undefined, 1, 1, undefined, undefined, undefined, undefined,
+    ];
+    await compact(messages, asker, { preserveRecentMessages: 1, keptAges });
+    const marked = seen
+      .flatMap((questions) => Object.values(questions))
+      .filter((question) => question.instructions.includes('kept by an earlier compaction'));
+    expect(marked).toHaveLength(4); // call_t1, result_t1, call_t2, result_t2
+    expect(seen.some((questions) => 'msg_3' in questions)).toBe(true);
+    expect(
+      seen
+        .flatMap((questions) => Object.values(questions))
+        .filter((question) => question.instructions.includes('kept by an earlier compaction'))
+        .every((question) => /one pass|2 passes ago/.test(question.instructions)),
+    ).toBe(true);
+  });
+
+  it('first-pass questions stay byte-identical without keptAges', async () => {
+    const seen: JevQuestions[] = [];
+    const asker: JevAsker = {
+      async ask(_state, questions) {
+        seen.push(questions);
+        return {
+          answers: Object.fromEntries(
+            Object.keys(questions).map((key) => [key, { type: 'noul' as const, noul: 0.9 }]),
+          ),
+        };
+      },
+    };
+    await compact(transcript(), asker, { preserveRecentMessages: 1 });
+    expect(
+      seen.flatMap((questions) => Object.values(questions)).some((question) =>
+        question.instructions.includes('kept by an earlier compaction'),
+      ),
+    ).toBe(false);
   });
 });

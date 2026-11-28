@@ -206,6 +206,13 @@ export interface CompactOptions {
    * Off by default for live compaction; the replay CLI turns it on.
    */
   strip?: StripConfig;
+  /**
+   * Per-message staleness signal, aligned to the `messages` array: how many
+   * earlier compaction passes already kept that message (undefined or < 1 =
+   * not previously kept). Flows into the question instructions so the judge
+   * can tell a repeat-pass candidate from a fresh one.
+   */
+  keptAges?: readonly (number | undefined)[];
 }
 
 export interface ResolvedCompactOptions {
@@ -228,6 +235,7 @@ export interface ResolvedCompactOptions {
   trainingLog?: (record: TrainingRecord) => void | Promise<void>;
   trainingSource: 'live' | 'replay';
   strip?: Stripper;
+  keptAges?: readonly (number | undefined)[];
 }
 
 export interface CompactResult {

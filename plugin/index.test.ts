@@ -239,6 +239,21 @@ describe('fast-compaction plugin hooks', () => {
     expect(options.trainingLog).toBeUndefined();
   });
 
+  it('sends keptAges aligned to incoming on a repeat pass', async () => {
+    const stored = [
+      { id: 'm1', role: 'user', content: [{ type: 'text', text: 'old' }] },
+      { id: 'm2', role: 'user', content: [{ type: 'text', text: 'older' }] },
+    ];
+    const { ctx, hooks } = makeCtx({}, new Map([['session/s14', { messages: stored, ages: [3, 1], pass: 2 }]]));
+    await plugin.setup(ctx);
+    reductionRatio.mockReturnValue(0.5);
+    compact.mockReturnValue({ stats, decisions: [], messageDecisions: [] });
+    const tail = { id: 'm3', role: 'user', content: [{ type: 'text', text: 'new' }] };
+    await hooks.compaction({ sessionID: 's14', messages: [tail] } as never);
+    const options = compact.mock.calls.at(-1)?.[2] as { keptAges?: (number | undefined)[] };
+    expect(options.keptAges).toEqual([4, 2, undefined]);
+  });
+
   it('keeps the native summary when the judge throws', async () => {
     const { ctx, hooks, storage } = makeCtx();
     await plugin.setup(ctx);

@@ -127,29 +127,41 @@ export function resolveOptions(options: CompactOptions = {}): ResolvedCompactOpt
     trainingLog: options.trainingLog,
     trainingSource: options.trainingSource ?? 'live',
     strip: options.strip ? createStripper(options.strip) : undefined,
+    keptAges: options.keptAges,
   };
 }
 
+/** Suffix marking a repeat-pass candidate: without it the judge cannot tell a
+ * re-asked item from a fresh one, and re-keeps whatever it kept (the measured
+ * 1% null). */
+function keptAgo(age: number | undefined): string {
+  if (typeof age !== 'number' || age < 1) return '';
+  return (
+    ` It was kept by an earlier compaction ${age === 1 ? 'one pass' : `${age} passes`} ago` +
+    ' and the conversation has moved on since; keep it only if it still matters for what the assistant does next.'
+  );
+}
+
 /** The two `noul` questions asked about one call: keep the call, keep its result. */
-export function questionsFor(call: ToolCall): JevQuestions {
+export function questionsFor(call: ToolCall, keptAge?: number): JevQuestions {
   return {
     [`call_${call.id}`]: {
       type: 'noul',
-      instructions: `Tool call ${call.id} (${call.tool}) should stay in the history: knowing this call was made, with its input, still matters for what the assistant does next`,
+      instructions: `Tool call ${call.id} (${call.tool}) should stay in the history: knowing this call was made, with its input, still matters for what the assistant does next${keptAgo(keptAge)}`,
     },
     [`result_${call.id}`]: {
       type: 'noul',
-      instructions: `The full output of tool call ${call.id} (${call.tool}, ${call.resultChars} chars) should stay in the history verbatim: the assistant still needs its contents and re-running the tool would not do`,
+      instructions: `The full output of tool call ${call.id} (${call.tool}, ${call.resultChars} chars) should stay in the history verbatim: the assistant still needs its contents and re-running the tool would not do${keptAgo(keptAge)}`,
     },
   };
 }
 
 /** The one `noul` question asked about a conversation-message history entry. */
-export function questionForEntry(entry: HistoryEntry): JevQuestions {
+export function questionForEntry(entry: HistoryEntry, keptAge?: number): JevQuestions {
   return {
     [`msg_${entry.i}`]: {
       type: 'noul',
-      instructions: `The ${entry.role} message at history position ${entry.i} should stay in the compacted history: its text still matters for understanding or continuing the work, and later turns still refer to it`,
+      instructions: `The ${entry.role} message at history position ${entry.i} should stay in the compacted history: its text still matters for understanding or continuing the work, and later turns still refer to it${keptAgo(keptAge)}`,
     },
   };
 }
@@ -427,8 +439,12 @@ async function askBatch(
   state: CompactionState,
   batch: readonly ToolCall[],
   judge: JudgeTiming[] = [],
+  keptAges?: readonly (number | undefined)[],
 ): Promise<Map<string, CallAnswer>> {
-  const questions: JevQuestions = Object.assign({}, ...batch.map(questionsFor));
+  const questions: JevQuestions = Object.assign(
+    {},
+    ...batch.map((call) => questionsFor(call, keptAges?.[call.callIndex])),
+  );
   const response = await asker.ask(state, questions);
   judge.push(response.judge ?? {});
   const { answers } = response;
@@ -449,8 +465,12 @@ async function askMessageBatch(
   state: CompactionState,
   batch: readonly HistoryEntry[],
   judge: JudgeTiming[] = [],
+  keptAges?: readonly (number | undefined)[],
 ): Promise<Map<number, number>> {
-  const questions: JevQuestions = Object.assign({}, ...batch.map(questionForEntry));
+  const questions: JevQuestions = Object.assign(
+    {},
+    ...batch.map((entry) => questionForEntry(entry, keptAges?.[entry.i])),
+  );
   const response = await asker.ask(state, questions);
   judge.push(response.judge ?? {});
   const { answers } = response;
@@ -881,7 +901,7 @@ export async function compact(
         }
         // one dead batch must not kill the pass: its calls stay (conservative)
         return gate
-          .run(() => askBatch(asker, state.state, batch, judgeTimings))
+          .run(() => askBatch(asker, state.state, batch, judgeTimings, resolved.keptAges))
           .catch((error: unknown) => {
             if (!resolved.tolerateRequestFailures || !isRequestFailure(error)) throw error;
             partial = true;
@@ -916,7 +936,7 @@ export async function compact(
           return Promise.resolve(new Map<number, number>());
         }
         return gate
-          .run(() => askMessageBatch(asker, state.state, batch, judgeTimings))
+          .run(() => askMessageBatch(asker, state.state, batch, judgeTimings, resolved.keptAges))
           .catch((error: unknown) => {
             if (!resolved.tolerateRequestFailures || !isRequestFailure(error)) throw error;
             partial = true;
@@ -1015,10 +1035,13 @@ export async function compact(
   );
 
   if (resolved.trainingLog && (candidates.length > 0 || messageCandidates.length > 0)) {
-    const questions: JevQuestions = Object.assign({}, ...candidates.map(questionsFor));
+    const questions: JevQuestions = Object.assign(
+      {},
+      ...candidates.map((call) => questionsFor(call, resolved.keptAges?.[call.callIndex])),
+    );
     const messageQuestions: JevQuestions = Object.assign(
       {},
-      ...messageCandidates.map(questionForEntry),
+      ...messageCandidates.map((entry) => questionForEntry(entry, resolved.keptAges?.[entry.i])),
     );
     const record: TrainingRecord = {
       schema: 2,

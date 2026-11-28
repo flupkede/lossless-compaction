@@ -194,11 +194,15 @@ export default Plugin.define({
         // (first preserveStartMessages stored messages) is exempt.
         const ages = (storedList?.ages ?? []).map((age) => age + 1);
         let expired = 0;
-        const stored = storedList
-          ? storedList.messages.filter(
-              (_, i) => decay <= 0 || i < resolved.preserveStartMessages || ages[i] <= decay,
-            )
+        const keptWithAge = storedList
+          ? storedList.messages
+              .map((message, i) => ({ message, age: ages[i] }))
+              .filter(
+                (_, i) => decay <= 0 || i < resolved.preserveStartMessages || ages[i] <= decay,
+              )
           : undefined;
+        const stored = keptWithAge?.map((entry) => entry.message);
+        const storedAges = keptWithAge?.map((entry) => entry.age) ?? [];
         if (storedList) expired = storedList.messages.length - (stored?.length ?? 0);
         const pass = (storedList?.pass ?? -1) + 1;
         const previouslyKept = stored?.length ?? 0;
@@ -208,6 +212,17 @@ export default Plugin.define({
         const fc = toFcMessages(incoming);
         const result = await compact(fc, judge, {
           ...compactOptions,
+          // staleness signal aligned to `incoming`: stored messages carry their
+          // pass age, tail messages are fresh; first passes send nothing so
+          // their questions stay byte-identical to the trained format
+          ...(stored
+            ? {
+                keptAges: [
+                  ...storedAges,
+                  ...new Array<undefined>(incoming.length - (stored?.length ?? 0)),
+                ],
+              }
+            : {}),
           ...(trainingPath
             ? {
                 // repeat passes (pass >= 1) are the staleness examples: wrapped
