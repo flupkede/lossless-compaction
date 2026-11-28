@@ -30,7 +30,7 @@ const plugin = (await import('./index.js')).default as {
 function makeCtx(options: Record<string, unknown> = {}, storage = new Map<string, unknown>()) {
   const hooks: Record<string, (event: never) => Promise<void> | void> = {};
   const ctx = {
-    options: { ledger: false, ...options },
+    options: { ledger: false, trainingLogPath: false, ...options },
     storage: {
       get: async (key: string) => storage.get(key),
       set: async (key: string, value: unknown) => {
@@ -199,6 +199,44 @@ describe('fast-compaction plugin hooks', () => {
     expect(event.messages).toHaveLength(2);
     expect(event.messages[0]).toBe(stored[0]);
     expect(event.messages[1]).toBe(fresh);
+  });
+
+  it('counts passes and records them in the ledger row and storage', async () => {
+    const ledgerPath = join(tmpdir(), `fc-plugin-ledger-${process.pid}-${Date.now()}.jsonl`);
+    const { ctx, hooks, storage } = makeCtx({ ledger: ledgerPath });
+    await plugin.setup(ctx);
+    reductionRatio.mockReturnValue(0.5);
+    compact.mockReturnValue({ stats, decisions: [], messageDecisions: [] });
+    await hooks.compaction({ sessionID: 's11', messages: [] } as never);
+    let stored = storage.get('session/s11') as { pass: number };
+    expect(stored.pass).toBe(0);
+    await hooks.compaction({ sessionID: 's11', messages: [] } as never);
+    stored = storage.get('session/s11') as { pass: number };
+    expect(stored.pass).toBe(1);
+    const rows = readFileSync(ledgerPath, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+    rmSync(ledgerPath, { force: true });
+    expect(rows.map((row) => row.pass)).toEqual([0, 1]);
+  });
+
+  it('hands compact a trainingLog only when the record path is enabled', async () => {
+    const recordPath = join(tmpdir(), `fc-plugin-records-${process.pid}-${Date.now()}.jsonl`);
+    const enabled = makeCtx({ trainingLogPath: recordPath });
+    await plugin.setup(enabled.ctx);
+    reductionRatio.mockReturnValue(0.5);
+    compact.mockReturnValue({ stats, decisions: [], messageDecisions: [] });
+    await enabled.hooks.compaction({ sessionID: 's12', messages: [] } as never);
+    expect(compact).toHaveBeenLastCalledWith(
+      expect.anything(),
+      expect.anything(),
+      expect.objectContaining({ trainingLog: expect.any(Function) }),
+    );
+    rmSync(recordPath, { force: true });
+
+    const disabled = makeCtx({ trainingLogPath: false });
+    await plugin.setup(disabled.ctx);
+    await disabled.hooks.compaction({ sessionID: 's13', messages: [] } as never);
+    const options = compact.mock.calls.at(-1)?.[2] as Record<string, unknown>;
+    expect(options.trainingLog).toBeUndefined();
   });
 
   it('keeps the native summary when the judge throws', async () => {

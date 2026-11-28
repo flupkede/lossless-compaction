@@ -13,6 +13,7 @@ import {
 } from 'fast-compaction';
 import type { CompactOptions, JevAsker, JevQuestions, JevResponse, JevState } from 'fast-compaction';
 import { applyOcDecisions, loadStoredList, markerSummary, restoreMessages, toFcMessages, type OcMessage } from './adapter.js';
+import { appendTrainingRecord } from './training.js';
 import {
   FLOOD_DEFAULTS,
   freshLoop,
@@ -57,6 +58,11 @@ interface PluginOptions extends CompactOptions {
   toolCallWindowMs?: number;
   /** JSONL compaction ledger; default ~/.fast-compaction/opencode-ledger.jsonl, false disables. */
   ledger?: string | false;
+  /** Wrapped TrainingRecord output for the teacher round; default
+   * ~/.fast-compaction/training/opencode-records.jsonl, false disables.
+   * Repeat passes (pass >= 1) are the staleness examples: the judge re-keeps
+   * what it kept, so these records carry the situations it must learn to drop. */
+  trainingLogPath?: string | false;
 }
 
 function makeAsker(options: PluginOptions): JevAsker {
@@ -101,6 +107,7 @@ export default Plugin.define({
       toolCallLimit,
       toolCallWindowMs,
       ledger,
+      trainingLogPath,
       ...rest
     } = (ctx.options ?? {}) as PluginOptions;
     const ledgerPath =
@@ -109,6 +116,12 @@ export default Plugin.define({
         : typeof ledger === 'string' && ledger
           ? ledger
           : join(homedir(), '.fast-compaction', 'opencode-ledger.jsonl');
+    const trainingPath =
+      trainingLogPath === false
+        ? undefined
+        : typeof trainingLogPath === 'string' && trainingLogPath
+          ? trainingLogPath
+          : join(homedir(), '.fast-compaction', 'training', 'opencode-records.jsonl');
     // logging must never break compaction
     const ledger_ = (entry: Record<string, unknown>) => {
       if (!ledgerPath) return;
@@ -187,11 +200,23 @@ export default Plugin.define({
             )
           : undefined;
         if (storedList) expired = storedList.messages.length - (stored?.length ?? 0);
+        const pass = (storedList?.pass ?? -1) + 1;
+        const previouslyKept = stored?.length ?? 0;
         const incoming = (
           stored ? restoreMessages(stored, event.messages as OcMessage[]) : event.messages
         ) as OcMessage[];
         const fc = toFcMessages(incoming);
-        const result = await compact(fc, judge, compactOptions);
+        const result = await compact(fc, judge, {
+          ...compactOptions,
+          ...(trainingPath
+            ? {
+                // repeat passes (pass >= 1) are the staleness examples: wrapped
+                // with pass/previouslyKept so the teacher round can target them
+                trainingLog: (record) =>
+                  appendTrainingRecord(trainingPath, { session: event.sessionID, pass, previouslyKept }, record),
+              }
+            : {}),
+        });
         const ratio = reductionRatio(result);
         // The floor guards only the first pass: with no stored list the native
         // summary is real and may beat a near-nothing reduction. Once storage
@@ -267,6 +292,7 @@ export default Plugin.define({
         await ctx.storage.set(storeKey(event.sessionID), {
           messages: kept,
           ages: keptAges,
+          pass,
         } as unknown as Parameters<typeof ctx.storage.set>[1]);
         event.result = { summary: markerSummary(result.stats) };
         ledger_({
@@ -279,6 +305,7 @@ export default Plugin.define({
           kept: result.stats.messagesAfter,
           before: result.stats.messagesBefore,
           partial: result.stats.partial ?? false,
+          pass,
           ...(expired > 0 ? { expired } : {}),
         });
       } catch (error) {

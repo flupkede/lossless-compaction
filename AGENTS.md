@@ -29,7 +29,7 @@ Null measurement: median repeat-pass reduction in `opencode-ledger.jsonl` is 1% 
 
 1. **Structural expiry** (ZBook, no game pc): pass-TTL — each stored message ages one pass and drops after `decayPasses` survived repeat passes (task frame exempt), implemented in `plugin/index.ts` + `StoredList` in `plugin/adapter.ts`; option `decayPasses`, default 0 (off), ledger row carries `expired`. Ship only after a live e2e shows repeat-pass reduction rising without first-pass harm.
 2. **Staleness signal** (ZBook): `questionsFor`/`questionForEntry` (src/compact.ts) carry "previously kept, N passes ago"; state carries a short current-task summary. Measure against the existing judge via replay before any retraining.
-3. **Staleness dataset** (ZBook): the 3,316 stored records are synthetic replays without session repeats — no decay examples. Extract repeat-pass situations (kept in pass k, re-asked in pass k+1) from real opencode session transcripts in `~/.local/share/opencode/storage` into a teacher-input file.
+3. **Staleness dataset** (ZBook): opencode persists no transcripts (`storage/message` and `storage/part` are empty), so examples are captured live: the plugin wraps every `TrainingRecord` with `{session, pass, previouslyKept}` into `~/.fast-compaction/training/opencode-records.jsonl` (default on, `trainingLogPath: false` disables); `pass >= 1` rows are the staleness situations for the teacher.
 4. **Teacher round** (game pc): clef-flash labels the staleness examples, fine-tune, quant ladder, `npm run agreement` — scripted as one runbook so a powered-on PC needs an hour, not a day.
 5. Acceptance: repeat-pass median reduction structurally above the 1% null, first-pass ratios unchanged, ledger carries the evidence.
 
