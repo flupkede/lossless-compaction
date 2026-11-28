@@ -85,11 +85,12 @@ describe('teacher-staleness labeling', () => {
     expect(lines[0]).toMatchObject({ source: 'replay', answers: { t1: { keepCall: 0.2, keepResult: 0.1 } } });
     expect(lines[0].questions).toEqual(record.questions); // marked format preserved
     expect(JSON.parse(bodies[0]!)).toMatchObject({ keep_alive: '2h' }); // model stays resident
-    expect(calls).toBe(1);
+    expect(calls).toBe(2); // label + final unload request
+    expect(JSON.parse(bodies[1]!)).toMatchObject({ keep_alive: '0' }); // teacher unloaded after the run
 
     await main(['--in', inPath, '--out', outPath, '--url', 'http://teacher/v1/systemone', '--model', 'clef-mix']);
     expect(readFileSync(outPath, 'utf8').trim().split('\n')).toHaveLength(1); // resume skips
-    expect(calls).toBe(1);
+    expect(calls).toBe(2); // nothing relabeled, nothing reloaded
     rmSync(dir, { recursive: true, force: true });
   });
 });
