@@ -1,18 +1,19 @@
 /**
- * Relabels training records with a strong chat model (GLM-flash via the
- * zai coding-plan gateway) instead of the local decision-model teacher: the
- * chat teacher sees the same {state, questions} the student trains on, but
- * answers from a 200k-context model, so real-session replays get better
+ * Relabels training records with a strong chat model (GLM-5.3-flash via the
+ * bifrost gateway, max 3 req/s) instead of the local decision-model teacher:
+ * the chat teacher sees the same {state, questions} the student trains on,
+ * but answers from a big-context model, so real-session replays get better
  * labels than the 1.7B judge or the game-pc teacher can produce.
  *
  *   npm run teacher-chat -- --in <records.jsonl> [--out <file>]
- *                           [--url <baseURL>] [--model glm-5.3-flash]
+ *                           [--url <baseURL>] [--model zai/glm-5.3-flash]
  *                           [--api-key <key>] [--limit n]
  *
- * Appends one JSONL line per relabeled record; resume-safe (state+questions
- * hash skip). Output belongs in the training dir root so prepare-training's
- * glob picks it up; keep the input OUTSIDE that root (staging dir) or the
- * pre-relabel records would be globbed too.
+ * The bifrost key comes from opencode's credential store (active row) unless
+ * --api-key overrides it. Appends one JSONL line per relabeled record;
+ * resume-safe (state+questions hash skip). Output belongs in the training
+ * dir root so prepare-training's glob picks it up; keep the input OUTSIDE
+ * that root (staging dir) or the pre-relabel records would be globbed too.
  */
 import { appendFile, mkdir, readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
@@ -21,15 +22,46 @@ import { fnv1a, JUDGE_SYSTEM_PROMPT } from './prepare-training.js';
 import type { JevAnswer, JevQuestions, TrainingRecord } from '../src/index.js';
 
 const DEFAULTS = {
-  url: 'https://gateway.ai.cloudflare.com/v1/48bdfd81d6cc06dde98a4f061c661f43/zai/custom-zai/api/coding/paas/v4/chat/completions',
-  model: 'glm-5.3-flash',
-  authPath: join(homedir(), '.local', 'share', 'opencode', 'auth.json'),
-  authProvider: 'zai-coding-plan',
+  // bifrost gateway only (user directive): never the z.ai or Cloudflare
+  // routes directly; the key lives in opencode's own credential store
+  url: 'https://bifrost.ml2grow.cloud/openai/v1/chat/completions',
+  model: 'zai/glm-5.3-flash',
+  dbPath: join(homedir(), '.local', 'share', 'opencode', 'opencode.db'),
   timeoutMs: 600_000,
-  // the chat endpoint has no 64 KiB route cap, but a whole record (state +
-  // questions) can still be huge; skip what will not fit a sane request
+  // the whole record (state + questions) can be huge; skip what will not fit
   maxRequestChars: 400_000,
+  // hard rate limit on the bifrost gateway
+  minRequestIntervalMs: 340,
 } as const;
+
+/** The bifrost API key from opencode's credential store (active row). */
+async function apiKey(explicit: string | undefined): Promise<string> {
+  if (explicit) return explicit;
+  const { createRequire } = await import('node:module');
+  const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite') as typeof import('node:sqlite');
+  const db = new DatabaseSync(DEFAULTS.dbPath, { readOnly: true });
+  try {
+    const row = db
+      .prepare("SELECT value FROM credential WHERE integration_id = 'bifrost' AND active = 1")
+      .get() as { value?: string } | undefined;
+    const key = row ? (JSON.parse(row.value ?? '{}') as { key?: string }).key : undefined;
+    if (!key) throw new Error('no active bifrost credential');
+    return key;
+  } finally {
+    db.close();
+  }
+}
+
+/** Serializes request starts to at most 3 per second (gateway limit). */
+export function makeRateLimiter(minIntervalMs: number): () => Promise<void> {
+  let last = 0;
+  return () =>
+    new Promise((resolve) => {
+      const wait = Math.max(0, last + minIntervalMs - Date.now());
+      last = Date.now() + wait;
+      setTimeout(resolve, wait);
+    });
+}
 
 export function recordKey(record: TrainingRecord): string {
   return `${fnv1a(JSON.stringify(record.state))}-${fnv1a(JSON.stringify(record.questions))}`;
@@ -44,23 +76,13 @@ export function extractJson(text: string): Record<string, unknown> {
   return JSON.parse(text.slice(start, end + 1)) as Record<string, unknown>;
 }
 
-async function apiKey(explicit: string | undefined): Promise<string> {
-  if (explicit) return explicit;
-  const auth = JSON.parse(await readFile(DEFAULTS.authPath, 'utf8')) as Record<
-    string,
-    { key?: string }
-  >;
-  const key = auth[DEFAULTS.authProvider]?.key;
-  if (!key) throw new Error(`no key for ${DEFAULTS.authProvider} in ${DEFAULTS.authPath} — pass --api-key`);
-  return key;
-}
-
 /** One chat round-trip: the student's judge prompt, the record as the user
  * message, noul probabilities expected back. */
 async function askChat(
   url: string,
   model: string,
   key: string,
+  throttle: () => Promise<void>,
   state: TrainingRecord['state'],
   questions: JevQuestions,
   keepThreshold: number,
@@ -68,7 +90,9 @@ async function askChat(
   const body = JSON.stringify({
     model,
     temperature: 0,
-    max_tokens: 4096,
+    // GLM-5.3-flash is a reasoning model: reasoning_content consumes tokens
+    // before content, so the budget must cover both or content stays empty
+    max_tokens: 16_384,
     messages: [
       { role: 'system', content: JUDGE_SYSTEM_PROMPT },
       {
@@ -77,6 +101,7 @@ async function askChat(
       },
     ],
   });
+  await throttle();
   const response = await fetch(url, {
     method: 'POST',
     headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' },
@@ -86,10 +111,11 @@ async function askChat(
   if (!response.ok) {
     throw new Error(`chat teacher HTTP ${response.status}: ${(await response.text()).slice(0, 200)}`);
   }
-  const payload = extractJson(
-    (((JSON.parse(await response.text()) as { choices?: { message?: { content?: string } }[] })
-      .choices?.[0]?.message?.content) ?? ''),
-  );
+  const raw = JSON.parse(await response.text()) as {
+    choices?: { message?: { content?: string; reasoning_content?: string } }[];
+  };
+  const reply = raw.choices?.[0]?.message;
+  const payload = extractJson(reply?.content || reply?.reasoning_content || '');
   const answers: Record<string, JevAnswer> = {};
   for (const [id, answer] of Object.entries(payload)) {
     if (
@@ -110,6 +136,7 @@ async function askRecord(
   url: string,
   model: string,
   key: string,
+  throttle: () => Promise<void>,
   record: TrainingRecord,
 ): Promise<Record<string, JevAnswer>> {
   const merged: Record<string, JevAnswer> = {};
@@ -120,7 +147,7 @@ async function askRecord(
     const batchQuestions: JevQuestions = Object.fromEntries(
       missing.map((id) => [id, wanted[id]!]),
     );
-    const answers = await askChat(url, model, key, record.state, batchQuestions, record.keepThreshold);
+    const answers = await askChat(url, model, key, throttle, record.state, batchQuestions, record.keepThreshold);
     Object.assign(merged, answers);
   }
   const missing = Object.keys(wanted).filter((id) => merged[id] === undefined);
@@ -142,6 +169,7 @@ export async function main(argv: string[]): Promise<void> {
   const model = stringFlag('model') ?? DEFAULTS.model;
   const limit = numberFlag('limit');
   const key = await apiKey(stringFlag('api-key'));
+  const throttle = makeRateLimiter(DEFAULTS.minRequestIntervalMs);
   if (!inPath || !outPath) {
     console.error('teacher-chat: --in <records.jsonl> and --out <file> are required');
     process.exitCode = 1;
@@ -189,7 +217,7 @@ export async function main(argv: string[]): Promise<void> {
       skippedTooBig += 1;
       continue;
     }
-    const answers = await askRecord(url, model, key, record);
+    const answers = await askRecord(url, model, key, throttle, record);
     const labeledRecord: TrainingRecord = { ...record, source: 'replay', answers: {} };
     for (const id of Object.keys(record.answers ?? {})) {
       const keepCall = answers[`call_${id}`]?.type === 'noul' ? (answers[`call_${id}`] as { noul: number }).noul : undefined;
