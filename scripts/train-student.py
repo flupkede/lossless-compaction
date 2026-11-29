@@ -109,9 +109,11 @@ def main() -> None:
     if args.gguf:
         try:
             model.save_pretrained_gguf(args.out, tokenizer, quantization_method=args.gguf)
-            ggufs = glob.glob(os.path.join(f"{args.out}_gguf", "*.gguf"))  # a sibling of --out
+            # unsloth writes to a sibling of --out; the newest file is the one this run wrote
+            ggufs = glob.glob(os.path.join(glob.escape(f"{args.out}_gguf"), "*.gguf"))
             print("next: ollama create student -f Modelfile with")
-            print(f"  FROM {ggufs[0] if ggufs else args.out + '_gguf'}\n  PARAMETER num_ctx 16384")
+            print(f"  FROM {max(ggufs, key=os.path.getmtime) if ggufs else args.out + '_gguf'}"
+                  "\n  PARAMETER num_ctx 16384\n  PARAMETER num_predict 4096")
         except Exception as e:  # Windows llama.cpp builds are flaky; convert manually
             print(f"GGUF export failed ({e}); convert the merged model with "
                   "llama.cpp convert_hf_to_gguf.py instead")
