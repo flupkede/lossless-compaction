@@ -145,8 +145,11 @@ export function createShimServer(options: Partial<ShimOptions>, fetcher: typeof 
           model,
           messages,
           stream: false,
+          // large question sets truncate at the model's 4096 default: the answer
+          // JSON alone is ~4.8k tokens for 146 questions (Nov 29: 25/320 val
+          // examples died as unparseable JSON; request options override the model)
           ...(config.keepAlive ? { keep_alive: config.keepAlive } : {}),
-          options: { temperature: 0, num_ctx: config.numCtx },
+          options: { temperature: 0, num_ctx: config.numCtx, num_predict: 8192 },
         }),
       });
       if (!upstream.ok) {
