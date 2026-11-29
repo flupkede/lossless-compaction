@@ -94,6 +94,9 @@ describe('createShimServer', () => {
       const sent = JSON.parse(captured!.body);
       expect(sent.model).toBe('fast-compaction');
       expect(sent.stream).toBe(false);
+      // large question sets need > the model's 4096 default: 146 questions
+      // alone produce ~4.8k tokens of answer JSON (Nov 29: 25/320 truncated)
+      expect(sent.options).toEqual({ temperature: 0, num_ctx: 32768, num_predict: 8192 });
       expect(sent.messages[0].role).toBe('system');
       expect(JSON.parse(sent.messages[1].content)).toEqual({
         state: 's',
