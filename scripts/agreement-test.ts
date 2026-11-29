@@ -133,6 +133,12 @@ async function main(): Promise<void> {
     if ((index + 1) % 10 === 0) console.log(`judged ${index + 1}/${examples.length}`);
   }
   const total = combine(scores);
+  if (scores.length === 0) {
+    // a broken setup failed every example yet printed a vacuous 100.0% (Nov 29)
+    console.error('agreement: every example failed, nothing was measured');
+    process.exit(2);
+  }
+  if (failed > 0) process.exitCode = 1;
   console.log(
     `\nagreement: ${scores.length} example(s) asked (${failed} failed), ${total.questions} question(s)\n` +
       `  decision agreement: ${(total.decisionAgreement * 100).toFixed(1)}%\n` +
