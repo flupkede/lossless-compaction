@@ -89,6 +89,31 @@ describe('applyOcDecisions', () => {
     expect(kept[0]).toBe(assistantCall);
   });
 
+  it('auto-truncates a kept above-cap result inside a touched message (sibling drop_result)', () => {
+    const two: OcMessage = {
+      role: 'tool',
+      content: [
+        { type: 'tool-result', id: 'call_1', name: 'read', result: { type: 'text', value: 'y'.repeat(400) } },
+        { type: 'tool-result', id: 'call_2', name: 'grep', result: { type: 'text', value: 'x'.repeat(1000) } },
+      ],
+    };
+    const calls2: ToolCall[] = [
+      ...calls,
+      { id: 't2', tool_use_id: 'call_2', tool: 'grep', input: {}, callIndex: 1, resultIndex: 2, resultChars: 1000, isError: false, pinned: false },
+    ];
+    const decisions: CallDecision[] = [
+      { id: 't1', tool: 'read', keepCall: 1, keepResult: 1, action: 'drop_result', reason: 'result_dropped' },
+      { id: 't2', tool: 'grep', keepCall: 1, keepResult: 1, action: 'keep', reason: 'kept' },
+    ];
+    const counters = { autoTruncated: 0 };
+    const kept = applyOcDecisions([assistantCall, two], decisions, calls2, 100, [], undefined, 500, counters);
+    // part 1 is truncated by the drop_result decision (not counted); part 2 is
+    // kept by the judge but above the cap — only the cap path counts it
+    expect(String((kept[1].content?.[0].result as { value: string }).value)).toContain('fast-compaction truncated');
+    expect(String((kept[1].content?.[1].result as { value: string }).value)).toContain('fast-compaction truncated');
+    expect(counters.autoTruncated).toBe(1);
+  });
+
   it('messageDecisions drop only the targeted assistant prose message', () => {
     const drops: MessageDecision[] = [{ i: 3, role: 'assistant', chars: 4, keep: false, reason: 'dropped' }];
     const kept = applyOcDecisions(oc, [], calls, 300, drops);
