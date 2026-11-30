@@ -191,6 +191,14 @@ export interface CompactOptions {
   /** Characters of a dropped tool result to retain. Default 300. */
   truncateHeadChars?: number;
   /**
+   * Kept tool results above this many characters are truncated to the same
+   * head+note shape a drop_result gets, regardless of the judge's decision:
+   * the judge never issues drop_result (0 of ~4.7k live decisions), so a kept
+   * log-dump stays verbatim forever and the transcript inflates faster than
+   * any cut. 0 disables. Default 16000.
+   */
+  autoTruncateResultChars?: number;
+  /**
    * Receives one record whenever Jev was asked (a compaction with no
    * candidate calls and no judgeable prose asks nothing and logs nothing):
    * redacted state, questions, Jev's answers, the applied decisions, for
@@ -232,6 +240,7 @@ export interface ResolvedCompactOptions {
   timeBudgetMs?: number;
   tolerateRequestFailures?: boolean;
   truncateHeadChars: number;
+  autoTruncateResultChars: number;
   trainingLog?: (record: TrainingRecord) => void | Promise<void>;
   trainingSource: 'live' | 'replay';
   strip?: Stripper;

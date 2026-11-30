@@ -95,6 +95,35 @@ describe('applyOcDecisions', () => {
     expect(kept.map((m) => m.id ?? m.role)).toEqual(['msg_u1', 'msg_a1', 'tool']);
   });
 
+  it('auto-truncates kept results above the cap regardless of the decision', () => {
+    const long: OcMessage = {
+      role: 'tool',
+      content: [{ ...toolResult.content![0], result: { type: 'text', value: 'x'.repeat(1000) } }],
+    };
+    const counters = { autoTruncated: 0 };
+    const kept = applyOcDecisions([assistantCall, long], decision('keep'), calls, 100, [], undefined, 500, counters);
+    const value = String((kept[1].content?.[0].result as { value: string }).value);
+    expect(value).toContain('fast-compaction truncated');
+    expect(value.length).toBeLessThan(300);
+    expect(counters.autoTruncated).toBe(1);
+  });
+
+  it('auto-truncates untouched messages too and leaves small results verbatim', () => {
+    const counters = { autoTruncated: 0 };
+    const kept = applyOcDecisions(oc, [], calls, 100, [], undefined, 500, counters);
+    expect(kept[2]).toBe(oc[2]);
+    expect(counters.autoTruncated).toBe(0);
+    const long: OcMessage = {
+      role: 'tool',
+      content: [{ ...toolResult.content![0], result: { type: 'text', value: 'x'.repeat(1000) } }],
+    };
+    const keptLong = applyOcDecisions([long], [], calls, 100, [], undefined, 500, counters);
+    expect(String((keptLong[0].content?.[0].result as { value: string }).value)).toContain(
+      'fast-compaction truncated',
+    );
+    expect(counters.autoTruncated).toBe(1);
+  });
+
   it('a prose-dropped assistant keeps its kept calls but loses text', () => {
     const drops: MessageDecision[] = [{ i: 1, role: 'assistant', chars: 0, keep: false, reason: 'dropped' }];
     const kept = applyOcDecisions(oc, [decision('keep')[0]], calls, 300, drops);

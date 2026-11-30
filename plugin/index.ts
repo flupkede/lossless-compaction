@@ -300,6 +300,7 @@ export default Plugin.define({
           resolved.preserveStartMessages,
         );
         const keptSource: number[] = [];
+        const counters = { autoTruncated: 0 };
         const kept = applyOcDecisions(
           incoming,
           result.decisions,
@@ -307,6 +308,8 @@ export default Plugin.define({
           resolved.truncateHeadChars,
           result.messageDecisions,
           keptSource,
+          resolved.autoTruncateResultChars,
+          counters,
         );
         // exact positional age carry-over: keptSource holds each kept
         // message's index in `incoming`, and the stored body occupies the
@@ -358,6 +361,7 @@ export default Plugin.define({
           // drop_result is real (head/tail fragment) but observed 0 in ~4.7k
           // decisions; surface it only when a judge ever actually issues it
           ...(result.stats.resultsDropped ? { resultsDropped: result.stats.resultsDropped } : {}),
+          ...(counters.autoTruncated ? { autoTruncated: counters.autoTruncated } : {}),
           ...(expired > 0 ? { expired } : {}),
         });
       } catch (error) {

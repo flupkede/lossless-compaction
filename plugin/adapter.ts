@@ -106,6 +106,13 @@ export function applyOcDecisions(
    * message, in kept order — exact positional mapping for callers that track
    * per-message state (ages); cloning inside this function breaks identity. */
   keptSourceIndices?: number[],
+  /** Kept tool results above this many chars are truncated to the drop_result
+   * head+note shape regardless of the judge's decision: the judge never issues
+   * drop_result (0 of ~4.7k live decisions), so a kept log-dump stays verbatim
+   * forever and the transcript inflates faster than any cut. 0 disables. */
+  autoTruncateChars = 0,
+  /** When given, receives the number of results auto-truncated by the cap. */
+  counters?: { autoTruncated: number },
 ): OcMessage[] {
   const byId = new Map(calls.map((call) => [call.id, call]));
   const actions = new Map<string, CallDecision['action']>();
@@ -114,6 +121,16 @@ export function applyOcDecisions(
     if (call && decision.action !== 'keep') actions.set(call.tool_use_id, decision.action);
   }
   const proseDropped = new Set(messageDecisions.filter((decision) => !decision.keep).map((decision) => decision.i));
+  const truncate = (part: OcPart): OcPart | undefined => {
+    if (autoTruncateChars <= 0 || part.type !== 'tool-result') return undefined;
+    const value = part.result?.value;
+    if (typeof value !== 'string' || value.length <= autoTruncateChars) return undefined;
+    counters && (counters.autoTruncated += 1);
+    return {
+      ...part,
+      result: { ...part.result, type: 'text', value: truncatedResultText(value, false, headChars) },
+    };
+  };
   const kept: OcMessage[] = [];
   for (const [index, message] of messages.entries()) {
     const parts = partsOf(message);
@@ -124,6 +141,20 @@ export function applyOcDecisions(
         (part) => (part.type === 'tool-call' || part.type === 'tool-result') && part.id && actions.has(part.id),
       );
     if (!touched) {
+      if (autoTruncateChars > 0 && parts.some((part) => part.type === 'tool-result')) {
+        let changed = false;
+        const capped = parts.map((part) => {
+          const truncated = truncate(part);
+          if (!truncated) return part;
+          changed = true;
+          return truncated;
+        });
+        if (changed) {
+          kept.push({ ...message, content: capped });
+          keptSourceIndices?.push(index);
+          continue;
+        }
+      }
       kept.push(message);
       keptSourceIndices?.push(index);
       continue;
@@ -152,6 +183,12 @@ export function applyOcDecisions(
           ...part,
           result: { ...part.result, type: 'text', value: truncatedResultText(value, false, headChars) },
         });
+        continue;
+      }
+      const capped = truncate(part);
+      if (capped) {
+        changed = true;
+        content.push(capped);
         continue;
       }
       content.push(part);

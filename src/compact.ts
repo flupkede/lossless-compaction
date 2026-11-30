@@ -50,6 +50,7 @@ export const DEFAULT_OPTIONS: ResolvedCompactOptions = {
   pressureThresholdTokens: 15_000,
   sliceMap: false,
   truncateHeadChars: 300,
+  autoTruncateResultChars: 16_000,
   trainingSource: 'live',
 };
 
@@ -111,6 +112,10 @@ export function resolveOptions(options: CompactOptions = {}): ResolvedCompactOpt
     truncateHeadChars: Math.max(
       0,
       Math.floor(finite(options.truncateHeadChars, DEFAULT_OPTIONS.truncateHeadChars)),
+    ),
+    autoTruncateResultChars: Math.max(
+      0,
+      Math.floor(finite(options.autoTruncateResultChars, DEFAULT_OPTIONS.autoTruncateResultChars)),
     ),
     targetTokens,
     // the start window only matters under budget pressure; 0 keeps
