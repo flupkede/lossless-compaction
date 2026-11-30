@@ -376,6 +376,17 @@ export default Plugin.define({
         const list = loadStoredList(await ctx.storage.get(storeKey(event.sessionID)));
         if (!list) return;
         event.messages = restoreMessages(list.messages, event.messages as OcMessage[]) as typeof event.messages;
+        // the host's token counter is invisible to us (opencode persists
+        // nothing per call); this row is the only window on what the model
+        // actually receives after the restore. chars is a JSON.stringify
+        // proxy — consistent across rows, not comparable to charsBefore
+        ledger_({
+          ts: new Date().toISOString(),
+          session: event.sessionID,
+          outcome: 'restore',
+          messages: event.messages.length,
+          chars: JSON.stringify(event.messages).length,
+        });
       } catch {
         // storage failure must never break the model call
       }
