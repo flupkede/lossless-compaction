@@ -325,6 +325,20 @@ describe('fast-compaction plugin hooks', () => {
     expect(event.messages[1]).toBe(fresh);
   });
 
+  it('context hook writes a restore ledger row with messages and chars', async () => {
+    const ledgerPath = join(tmpdir(), `fc-plugin-ledger-${process.pid}-${Date.now()}.jsonl`);
+    const stored = [{ id: 'm1', role: 'user', content: [{ type: 'text', text: 'kept' }] }];
+    const { ctx, hooks } = makeCtx({ ledger: ledgerPath }, new Map([['session/s9', stored]]));
+    await plugin.setup(ctx);
+    const fresh = { id: 'm2', role: 'user', content: [{ type: 'text', text: 'new' }] };
+    await hooks.context({ sessionID: 's9', messages: [fresh] } as never);
+    const rows = readFileSync(ledgerPath, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+    rmSync(ledgerPath, { force: true });
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ session: 's9', outcome: 'restore', messages: 2 });
+    expect(rows[0].chars).toBeGreaterThan(0);
+  });
+
   it('denies a thrashing tool before execute and records passing calls', async () => {
     const executed = vi.fn();
     let wrapped: ((input: unknown, context: { sessionID: string }) => Promise<unknown>) | undefined;
