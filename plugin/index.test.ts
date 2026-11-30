@@ -54,7 +54,14 @@ function makeCtx(options: Record<string, unknown> = {}, storage = new Map<string
   return { ctx: ctx as never, hooks, storage };
 }
 
-const stats = { messagesBefore: 4, messagesAfter: 2, resultsDropped: 1, callsDropped: 0 };
+const stats = {
+  messagesBefore: 4,
+  messagesAfter: 2,
+  resultsDropped: 1,
+  callsDropped: 0,
+  charsBefore: 40_000,
+  charsAfter: 10_000,
+};
 
 describe('fast-compaction plugin hooks', () => {
   beforeEach(() => {
@@ -70,7 +77,10 @@ describe('fast-compaction plugin hooks', () => {
     const event = { sessionID: 's1', messages: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }] };
     await hooks.compaction(event as never);
     expect(storage.get('session/s1')).toBeDefined();
-    expect((event as { result?: { summary: string } }).result?.summary).toMatch(/^\[fast-compaction\]/);
+    // pin the marker content: counts, calls dropped and the context segment
+    expect((event as { result?: { summary: string } }).result?.summary).toBe(
+      '[fast-compaction] compacted: 2 of 4 messages kept verbatim (0 calls dropped; context ~10K → ~3K (-75%)).',
+    );
   });
 
   it('keeps the native summary when the reduction is below the floor', async () => {
