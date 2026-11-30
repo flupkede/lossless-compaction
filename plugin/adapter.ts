@@ -172,11 +172,19 @@ export function markerSummary(stats: {
   messagesAfter: number;
   resultsDropped: number;
   callsDropped: number;
+  charsBefore: number;
+  charsAfter: number;
 }): string {
+  // ~4 chars/token: an estimate, but the only size unit the plugin has
+  const k = (chars: number) => `${Math.round(chars / 4 / 1000)}K`;
+  const context =
+    stats.charsBefore > 0
+      ? `; context ~${k(stats.charsBefore)} → ~${k(stats.charsAfter)}` +
+        ` (-${Math.round((1 - stats.charsAfter / stats.charsBefore) * 100)}%)`
+      : '';
   return (
     `${SUMMARY_PREFIX} compacted: ${stats.messagesAfter} of ${stats.messagesBefore} messages kept verbatim` +
-    ` (${stats.resultsDropped} results truncated, ${stats.callsDropped} calls dropped).` +
-    ' The plugin restores the kept transcript verbatim on every model call.'
+    ` (${stats.resultsDropped} results truncated, ${stats.callsDropped} calls dropped${context}).`
   );
 }
 
