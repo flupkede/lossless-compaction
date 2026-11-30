@@ -355,6 +355,9 @@ export default Plugin.define({
           before: result.stats.messagesBefore,
           partial: result.stats.partial ?? false,
           pass,
+          // drop_result is real (head/tail fragment) but observed 0 in ~4.7k
+          // decisions; surface it only when a judge ever actually issues it
+          ...(result.stats.resultsDropped ? { resultsDropped: result.stats.resultsDropped } : {}),
           ...(expired > 0 ? { expired } : {}),
         });
       } catch (error) {

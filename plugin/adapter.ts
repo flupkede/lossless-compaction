@@ -170,7 +170,6 @@ export function applyOcDecisions(
 export function markerSummary(stats: {
   messagesBefore: number;
   messagesAfter: number;
-  resultsDropped: number;
   callsDropped: number;
   charsBefore: number;
   charsAfter: number;
@@ -184,7 +183,7 @@ export function markerSummary(stats: {
       : '';
   return (
     `${SUMMARY_PREFIX} compacted: ${stats.messagesAfter} of ${stats.messagesBefore} messages kept verbatim` +
-    ` (${stats.resultsDropped} results truncated, ${stats.callsDropped} calls dropped${context}).`
+    ` (${stats.callsDropped} calls dropped${context}).`
   );
 }
 
