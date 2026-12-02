@@ -29,6 +29,23 @@ const DEFAULTS: ShimOptions = {
   numCtx: 32768,
 };
 
+/** KV-cache bucket for a judge request: prompt chars/4 (the repo's token
+ * proxy) + a generation estimate that scales with the question count
+ * (measured ~33 tokens per answer on the val set) + margin, rounded UP
+ * to the next bucket so consecutive requests reuse the loaded runner.
+ * VRAM scales with the bucket: 8K ctx ≈ 1.7 GB resident vs 3.2 GB at 32K
+ * (Dec 1: the fixed 32K cost DWM its headroom next to whisper). Capped at
+ * max — requests beyond it 400 as before. Reply and prompt both scale
+ * with the question count, so the bucket always outruns the real reply. */
+export function numCtxFor(promptChars: number, questionCount: number, max: number): number {
+  const buckets = [8192, 16384, 24576, 32768].filter((bucket) => bucket <= max);
+  const pool = buckets.length > 0 ? buckets : [max];
+  const promptTokens = Math.ceil(promptChars / 4);
+  const genTokens = Math.max(512, questionCount * 48 + 256);
+  const need = promptTokens + genTokens + 512;
+  return pool.find((bucket) => bucket >= need) ?? max;
+}
+
 /** Strips Qwen3 reasoning blocks; parses the first *balanced* JSON object,
  * ignoring whatever the model appended after it (observed live: an echoed
  * second object made first-brace-to-last-brace span both and fail). */
@@ -138,6 +155,8 @@ export function createShimServer(options: Partial<ShimOptions>, fetcher: typeof 
         },
       ];
       const t0 = Date.now();
+      const promptChars = JSON.stringify(messages).length;
+      const numCtx = numCtxFor(promptChars, Object.keys(body.questions).length, config.numCtx);
       const upstream = await fetcher(`${config.ollamaUrl}/api/chat`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
@@ -149,7 +168,7 @@ export function createShimServer(options: Partial<ShimOptions>, fetcher: typeof 
           // JSON alone is ~4.8k tokens for 146 questions (Nov 29: 25/320 val
           // examples died as unparseable JSON; request options override the model)
           ...(config.keepAlive ? { keep_alive: config.keepAlive } : {}),
-          options: { temperature: 0, num_ctx: config.numCtx, num_predict: 8192 },
+          options: { temperature: 0, num_ctx: numCtx, num_predict: 8192 },
         }),
       });
       if (!upstream.ok) {
@@ -165,7 +184,7 @@ export function createShimServer(options: Partial<ShimOptions>, fetcher: typeof 
       if (judge) payload.judge = judge;
       respond(res, 200, JSON.stringify(payload));
       console.log(
-        `${new Date().toISOString()} ${model} questions=${Object.keys(body.questions).length} ${Date.now() - t0}ms` +
+        `${new Date().toISOString()} ${model} questions=${Object.keys(body.questions).length} ctx=${numCtx} ${Date.now() - t0}ms` +
           (judge
             ? ` load=${judge.loadMs ?? 0} prefill=${judge.promptMs ?? 0}(${judge.promptTokens ?? 0}) gen=${judge.genMs ?? 0}(${judge.genTokens ?? 0})`
             : ''),
@@ -189,6 +208,6 @@ if (process.argv[1] && process.argv[1].endsWith('systemone-shim.ts')) {
   const numCtx = Number(stringFlag('num-ctx') ?? DEFAULTS.numCtx);
   const keepAlive = stringFlag('keep-alive');
   createShimServer({ port, ollamaUrl, model, numCtx, keepAlive }).listen(port, () => {
-    console.log(`systemone-shim: listening on :${port}, ollama ${ollamaUrl}, model ${model}, num_ctx ${numCtx}${keepAlive ? `, keep_alive ${keepAlive}` : ''}`);
+    console.log(`systemone-shim: listening on :${port}, ollama ${ollamaUrl}, model ${model}, num_ctx <=${numCtx} (bucketed), keep_alive ${keepAlive ?? 'server default'}`);
   });
 }

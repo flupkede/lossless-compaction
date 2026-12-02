@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createShimServer, extractJson, judgeMetrics, toAnswers } from '../scripts/systemone-shim.js';
+import { createShimServer, extractJson, judgeMetrics, numCtxFor, toAnswers } from '../scripts/systemone-shim.js';
 import type { AddressInfo } from 'node:net';
 
 describe('judgeMetrics', () => {
@@ -18,6 +18,23 @@ describe('judgeMetrics', () => {
   it('returns undefined when nothing is reported', () => {
     expect(judgeMetrics({})).toBeUndefined();
     expect(judgeMetrics({ total_duration: 'nonsense' })).toBeUndefined();
+  });
+});
+
+describe('numCtxFor', () => {
+  it('small prompts land in the 8K bucket', () => {
+    expect(numCtxFor(2_000, 1, 32_768)).toBe(8192);
+  });
+  it('rounds up to the next bucket so the loaded runner is reused', () => {
+    expect(numCtxFor(30_000, 30, 32_768)).toBe(16_384); // ~7.5k prompt + ~1.7k gen
+    expect(numCtxFor(60_000, 100, 32_768)).toBe(24_576); // ~15k prompt + ~5k gen
+    expect(numCtxFor(90_000, 200, 32_768)).toBe(32_768); // ~22.5k prompt + ~9.8k gen
+  });
+  it('caps at max, keeping the old over-limit 400 behavior', () => {
+    expect(numCtxFor(200_000, 500, 32_768)).toBe(32_768);
+  });
+  it('falls back to max when max sits below the smallest bucket', () => {
+    expect(numCtxFor(2_000, 1, 4_096)).toBe(4_096);
   });
 });
 
@@ -95,8 +112,10 @@ describe('createShimServer', () => {
       expect(sent.model).toBe('fast-compaction');
       expect(sent.stream).toBe(false);
       // large question sets need > the model's 4096 default: 146 questions
-      // alone produce ~4.8k tokens of answer JSON (Nov 29: 25/320 truncated)
-      expect(sent.options).toEqual({ temperature: 0, num_ctx: 32768, num_predict: 8192 });
+      // alone produce ~4.8k tokens of answer JSON (Nov 29: 25/320 truncated).
+      // num_ctx is bucketed to the request size: this tiny fixture lands in
+      // the 8K bucket, so the KV cache (and VRAM) scales with the request.
+      expect(sent.options).toEqual({ temperature: 0, num_ctx: 8192, num_predict: 8192 });
       expect(sent.messages[0].role).toBe('system');
       expect(JSON.parse(sent.messages[1].content)).toEqual({
         state: 's',
