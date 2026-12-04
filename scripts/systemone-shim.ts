@@ -40,7 +40,10 @@ const DEFAULTS: ShimOptions = {
 export function numCtxFor(promptChars: number, questionCount: number, max: number): number {
   const buckets = [8192, 16384, 24576, 32768].filter((bucket) => bucket <= max);
   const pool = buckets.length > 0 ? buckets : [max];
-  const promptTokens = Math.ceil(promptChars / 4);
+  // chars/4 undershot the real tokenizer by ~2% on a 24.6k-token state
+  // (Dec 4: 400 at the 24576 wall); 5% headroom keeps big states one
+  // bucket up instead of failing the request.
+  const promptTokens = Math.ceil(promptChars / 3.8);
   const genTokens = Math.max(512, questionCount * 48 + 256);
   const need = promptTokens + genTokens + 512;
   return pool.find((bucket) => bucket >= need) ?? max;
