@@ -74,13 +74,46 @@ describe('fast-compaction plugin hooks', () => {
     await plugin.setup(ctx);
     reductionRatio.mockReturnValue(0.5);
     compact.mockReturnValue({ stats, decisions: [], messageDecisions: [] });
-    const event = { sessionID: 's1', messages: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }] };
+    const event = {
+      sessionID: 's1',
+      messages: [{ role: 'user', content: [{ type: 'text', text: 'x'.repeat(40_000) }] }],
+    };
     await hooks.compaction(event as never);
     expect(storage.get('session/s1')).toBeDefined();
-    // pin the marker content: counts, calls dropped and the context segment
+    // pin the marker content: counts, calls dropped and the context segment,
+    // measured on the real message lists rather than the judge's stats
     expect((event as { result?: { summary: string } }).result?.summary).toBe(
-      '[fast-compaction] compacted: 2 of 4 messages kept verbatim (0 calls dropped; context ~10K → ~3K (-75%)).',
+      '[fast-compaction] compacted: 2 of 4 messages kept verbatim (0 calls dropped; context ~10K → ~10K (-0%)).',
     );
+  });
+
+  it('strips old reasoning only when dropOldReasoning is on, and the marker counts it', async () => {
+    const assistant = () => ({
+      role: 'assistant',
+      content: [
+        { type: 'reasoning', text: 'r'.repeat(4_000) },
+        { type: 'text', text: 'a' },
+      ],
+    });
+    const messages = () => Array.from({ length: 8 }, assistant);
+    for (const dropOldReasoning of [false, true]) {
+      const { ctx, hooks, storage } = makeCtx({ dropOldReasoning });
+      await plugin.setup(ctx);
+      reductionRatio.mockReturnValue(0.5);
+      compact.mockReturnValue({ stats, decisions: [], messageDecisions: [] });
+      const event = { sessionID: 's1', messages: messages() };
+      await hooks.compaction(event as never);
+      const stored = storage.get('session/s1') as { messages: { content: { type: string }[] }[] };
+      const reasoningLeft = stored.messages.filter((m) => m.content.some((p) => p.type === 'reasoning')).length;
+      const summary = (event as { result?: { summary: string } }).result?.summary;
+      if (dropOldReasoning) {
+        expect(reasoningLeft).toBe(6); // the recent window keeps its reasoning
+        expect(summary).toContain('context ~8K → ~6K (-25%)');
+      } else {
+        expect(reasoningLeft).toBe(8);
+        expect(summary).toContain('context ~8K → ~8K (-0%)');
+      }
+    }
   });
 
   it('keeps the native summary when the reduction is below the floor', async () => {

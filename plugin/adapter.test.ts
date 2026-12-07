@@ -2,8 +2,10 @@ import { describe, expect, it } from 'vitest';
 
 import {
   applyOcDecisions,
+  contextChars,
   isMarkerSummary,
   restoreMessages,
+  stripOldReasoning,
   toFcMessages,
   truncatedResultText,
   type OcMessage,
@@ -45,6 +47,47 @@ const oc = [userMsg, assistantCall, toolResult, assistantText];
 const calls: ToolCall[] = [
   { id: 't1', tool_use_id: 'call_1', tool: 'read', input: {}, callIndex: 1, resultIndex: 2, resultChars: 13, isError: false, pinned: false },
 ];
+
+describe('contextChars', () => {
+  it('counts text, reasoning, tool inputs and results', () => {
+    const messages: OcMessage[] = [
+      { role: 'user', content: [{ type: 'text', text: 'abcd' }] },
+      {
+        role: 'assistant',
+        content: [
+          { type: 'reasoning', text: 'x'.repeat(10) },
+          { type: 'tool-call', id: 'c1', name: 'read', input: { a: 1 } },
+        ],
+      },
+      { role: 'tool', content: [{ type: 'tool-result', id: 'c1', result: { type: 'text', value: 'ok' } }] },
+    ];
+    expect(contextChars(messages)).toBe(4 + 10 + '{"a":1}'.length + 2);
+  });
+});
+
+describe('stripOldReasoning', () => {
+  const assistant = (text: string): OcMessage => ({
+    role: 'assistant',
+    content: [
+      { type: 'reasoning', text: 'think' },
+      { type: 'text', text },
+    ],
+  });
+  it('strips reasoning outside the recent window only', () => {
+    const messages = [assistant('a'), assistant('b'), assistant('c')];
+    const { messages: out, stripped } = stripOldReasoning(messages, 1);
+    expect(stripped).toBe(2);
+    expect(out.map((m) => m.content?.map((p) => p.type))).toEqual([['text'], ['text'], ['reasoning', 'text']]);
+    expect(out[2]).toBe(messages[2]);
+  });
+  it('keeps a reasoning-only message whole so positions never shift', () => {
+    const only: OcMessage = { role: 'assistant', content: [{ type: 'reasoning', text: 'think' }] };
+    const { messages: out, stripped } = stripOldReasoning([only, assistant('b')], 0);
+    expect(out[0]).toBe(only);
+    expect(out).toHaveLength(2);
+    expect(stripped).toBe(1);
+  });
+});
 
 describe('toFcMessages', () => {
   it('maps tool results from the tool-role message and calls from parts', () => {

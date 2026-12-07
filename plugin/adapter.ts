@@ -90,6 +90,40 @@ export function toFcMessages(messages: readonly OcMessage[]): Message[] {
 
 export { truncatedResultText };
 
+/** Chars the model receives from a message list, reasoning included — the
+ * judge's view (toFcMessages) omits reasoning, which is often most of a
+ * reasoning model's transcript. */
+export function contextChars(messages: readonly OcMessage[]): number {
+  let total = 0;
+  for (const message of messages) {
+    for (const part of partsOf(message)) {
+      if (part.type === 'text' || part.type === 'reasoning') total += (part.text ?? '').length;
+      else if (part.type === 'tool-call') total += JSON.stringify(part.input ?? {}).length;
+      else if (part.type === 'tool-result') total += resultValue(part).length;
+    }
+  }
+  return total;
+}
+
+/** Removes reasoning parts outside the last `keepRecent` messages; a message
+ * that would end up empty stays whole so positions (ages, probs) never shift. */
+export function stripOldReasoning(
+  messages: readonly OcMessage[],
+  keepRecent: number,
+): { messages: OcMessage[]; stripped: number } {
+  let stripped = 0;
+  const cutoff = messages.length - Math.max(0, keepRecent);
+  const out = messages.map((message, index) => {
+    if (index >= cutoff) return message;
+    const parts = partsOf(message);
+    const rest = parts.filter((part) => part.type !== 'reasoning');
+    if (rest.length === parts.length || rest.length === 0) return message;
+    stripped += parts.length - rest.length;
+    return { ...message, content: rest };
+  });
+  return { messages: out, stripped };
+}
+
 /**
  * Rebuilds the OpenCode message list from judge decisions. Untouched messages
  * come back as the same objects; a dropped call takes its result with it; a

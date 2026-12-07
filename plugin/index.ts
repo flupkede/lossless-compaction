@@ -12,7 +12,16 @@ import {
   resolveOptions,
 } from 'fast-compaction';
 import type { CompactOptions, JevAsker, JevQuestions, JevResponse, JevState } from 'fast-compaction';
-import { applyOcDecisions, loadStoredList, markerSummary, restoreMessages, toFcMessages, type OcMessage } from './adapter.js';
+import {
+  applyOcDecisions,
+  contextChars,
+  loadStoredList,
+  markerSummary,
+  restoreMessages,
+  stripOldReasoning,
+  toFcMessages,
+  type OcMessage,
+} from './adapter.js';
 import { appendTrainingRecord } from './training.js';
 import {
   FLOOD_DEFAULTS,
@@ -58,6 +67,9 @@ interface PluginOptions extends CompactOptions {
    * expire past `decayPasses` when the judge kept its call material with a
    * probability below this. Default 0.7. */
   decayKeepProbFloor?: number;
+  /** Strip reasoning parts from kept messages outside the recent window; the
+   * judge never sees reasoning, so it otherwise survives every pass. */
+  dropOldReasoning?: boolean;
   floodWindowMs?: number;
   floodMinCompactions?: number;
   floodMinCallsSinceCompact?: number;
@@ -108,6 +120,7 @@ export default Plugin.define({
       exhaustionRatio,
       decayPasses,
       decayKeepProbFloor,
+      dropOldReasoning,
       apiKey,
       floodWindowMs,
       floodMinCompactions,
@@ -301,7 +314,7 @@ export default Plugin.define({
         );
         const keptSource: number[] = [];
         const counters = { autoTruncated: 0 };
-        const kept = applyOcDecisions(
+        const decided = applyOcDecisions(
           incoming,
           result.decisions,
           calls,
@@ -311,6 +324,9 @@ export default Plugin.define({
           resolved.autoTruncateResultChars,
           counters,
         );
+        const { messages: kept, stripped: reasoningStripped } = dropOldReasoning
+          ? stripOldReasoning(decided, resolved.preserveRecentMessages)
+          : { messages: decided, stripped: 0 };
         // exact positional age carry-over: keptSource holds each kept
         // message's index in `incoming`, and the stored body occupies the
         // first stored.length positions — cloning inside applyOcDecisions
@@ -346,7 +362,13 @@ export default Plugin.define({
           probs: keptProbs,
           pass,
         } as unknown as Parameters<typeof ctx.storage.set>[1]);
-        event.result = { summary: markerSummary(result.stats) };
+        event.result = {
+          summary: markerSummary({
+            ...result.stats,
+            charsBefore: contextChars(incoming),
+            charsAfter: contextChars(kept),
+          }),
+        };
         ledger_({
           ts: new Date().toISOString(),
           session: event.sessionID,
@@ -363,6 +385,7 @@ export default Plugin.define({
           ...(result.stats.resultsDropped ? { resultsDropped: result.stats.resultsDropped } : {}),
           ...(counters.autoTruncated ? { autoTruncated: counters.autoTruncated } : {}),
           ...(expired > 0 ? { expired } : {}),
+          ...(reasoningStripped > 0 ? { reasoningStripped } : {}),
         });
       } catch (error) {
         ledger_({
