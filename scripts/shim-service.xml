@@ -8,5 +8,5 @@
   <startmode>Automatic</startmode>
   <depend>fast-compaction-ollama</depend>
   <onfailure action="restart" delaySec="5"/>
-  <log mode="roll-by-size"><sizeThreshold>1024</sizeThreshold><keepFiles>3</keepFiles></log>
+  <log mode="roll-by-size"><sizeThreshold>1024</sizeThreshold><keepFiles>20</keepFiles></log>
 </service>
