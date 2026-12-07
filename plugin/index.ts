@@ -263,7 +263,32 @@ export default Plugin.define({
               }
             : {}),
         });
-        const ratio = reductionRatio(result);
+        const calls = collectToolCalls(
+          fc,
+          resolved.preserveRecentMessages,
+          resolved.strip,
+          resolved.preserveStartMessages,
+        );
+        const keptSource: number[] = [];
+        const counters = { autoTruncated: 0 };
+        const decided = applyOcDecisions(
+          incoming,
+          result.decisions,
+          calls,
+          resolved.truncateHeadChars,
+          result.messageDecisions,
+          keptSource,
+          resolved.autoTruncateResultChars,
+          counters,
+        );
+        const { messages: kept, stripped: reasoningStripped } = dropOldReasoning
+          ? stripOldReasoning(decided)
+          : { messages: decided, stripped: 0 };
+        const charsBefore = contextChars(incoming);
+        const charsAfter = contextChars(kept);
+        // the judge's stats are reasoning-blind: a pass that mostly strips
+        // reasoning must not read as exhausted or below the floor
+        const ratio = Math.max(reductionRatio(result), charsBefore > 0 ? 1 - charsAfter / charsBefore : 0);
         // The floor guards only the first pass: with no stored list the native
         // summary is real and may beat a near-nothing reduction. Once storage
         // exists the summary is overridden by the context hook's restore, so
@@ -306,27 +331,6 @@ export default Plugin.define({
           await ctx.storage.remove(storeKey(event.sessionID));
           return;
         }
-        const calls = collectToolCalls(
-          fc,
-          resolved.preserveRecentMessages,
-          resolved.strip,
-          resolved.preserveStartMessages,
-        );
-        const keptSource: number[] = [];
-        const counters = { autoTruncated: 0 };
-        const decided = applyOcDecisions(
-          incoming,
-          result.decisions,
-          calls,
-          resolved.truncateHeadChars,
-          result.messageDecisions,
-          keptSource,
-          resolved.autoTruncateResultChars,
-          counters,
-        );
-        const { messages: kept, stripped: reasoningStripped } = dropOldReasoning
-          ? stripOldReasoning(decided)
-          : { messages: decided, stripped: 0 };
         // exact positional age carry-over: keptSource holds each kept
         // message's index in `incoming`, and the stored body occupies the
         // first stored.length positions — cloning inside applyOcDecisions
@@ -365,8 +369,8 @@ export default Plugin.define({
         event.result = {
           summary: markerSummary({
             ...result.stats,
-            charsBefore: contextChars(incoming),
-            charsAfter: contextChars(kept),
+            charsBefore,
+            charsAfter,
           }),
         };
         ledger_({

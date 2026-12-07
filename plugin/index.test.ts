@@ -206,6 +206,25 @@ describe('fast-compaction plugin hooks', () => {
     });
   });
 
+  it('a repeat pass that only strips reasoning is not exhausted', async () => {
+    const ledgerPath = join(tmpdir(), `fc-plugin-ledger-${process.pid}-${Date.now()}.jsonl`);
+    const { ctx, hooks, storage } = makeCtx({ dropOldReasoning: true, ledger: ledgerPath });
+    storage.set('session/s9', [{ role: 'user', content: [{ type: 'text', text: 'old' }] }]);
+    await plugin.setup(ctx);
+    reductionRatio.mockReturnValue(0.004);
+    compact.mockReturnValue({ stats, decisions: [], messageDecisions: [] });
+    const messages = [
+      { role: 'user', content: [{ type: 'text', text: 'q' }] },
+      { role: 'assistant', content: [{ type: 'reasoning', text: 'r'.repeat(4_000) }, { type: 'text', text: 'a' }] },
+      { role: 'user', content: [{ type: 'text', text: 'q' }] },
+    ];
+    await hooks.compaction({ sessionID: 's9', messages } as never);
+    const rows = readFileSync(ledgerPath, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+    rmSync(ledgerPath, { force: true });
+    expect(storage.has('session/s9')).toBe(true);
+    expect(rows[0]).toMatchObject({ outcome: 'compacted', reasoningStripped: 1 });
+  });
+
   it('expires aged stored messages beyond decayPasses, keeping the task frame', async () => {
     const ledgerPath = join(tmpdir(), `fc-plugin-ledger-${process.pid}-${Date.now()}.jsonl`);
     const messages = [0, 1, 2, 3, 4].map((i) => ({ role: 'user', content: [{ type: 'text', text: `m${i}` }] }));
