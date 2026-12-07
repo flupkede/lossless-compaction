@@ -95,7 +95,14 @@ describe('fast-compaction plugin hooks', () => {
         { type: 'text', text: 'a' },
       ],
     });
-    const messages = () => Array.from({ length: 8 }, assistant);
+    const user = { role: 'user', content: [{ type: 'text', text: 'q' }] };
+    const messages = () => [
+      user,
+      assistant(),
+      assistant(),
+      user,
+      ...Array.from({ length: 6 }, assistant),
+    ];
     for (const dropOldReasoning of [false, true]) {
       const { ctx, hooks, storage } = makeCtx({ dropOldReasoning });
       await plugin.setup(ctx);
@@ -107,7 +114,7 @@ describe('fast-compaction plugin hooks', () => {
       const reasoningLeft = stored.messages.filter((m) => m.content.some((p) => p.type === 'reasoning')).length;
       const summary = (event as { result?: { summary: string } }).result?.summary;
       if (dropOldReasoning) {
-        expect(reasoningLeft).toBe(6); // the recent window keeps its reasoning
+        expect(reasoningLeft).toBe(6); // the current turn keeps its reasoning
         expect(summary).toContain('context ~8K → ~6K (-25%)');
       } else {
         expect(reasoningLeft).toBe(8);

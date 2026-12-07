@@ -67,7 +67,7 @@ interface PluginOptions extends CompactOptions {
    * expire past `decayPasses` when the judge kept its call material with a
    * probability below this. Default 0.7. */
   decayKeepProbFloor?: number;
-  /** Strip reasoning parts from kept messages outside the recent window; the
+  /** Strip reasoning parts from kept messages before the current turn; the
    * judge never sees reasoning, so it otherwise survives every pass. */
   dropOldReasoning?: boolean;
   floodWindowMs?: number;
@@ -325,7 +325,7 @@ export default Plugin.define({
           counters,
         );
         const { messages: kept, stripped: reasoningStripped } = dropOldReasoning
-          ? stripOldReasoning(decided, resolved.preserveRecentMessages)
+          ? stripOldReasoning(decided)
           : { messages: decided, stripped: 0 };
         // exact positional age carry-over: keptSource holds each kept
         // message's index in `incoming`, and the stored body occupies the

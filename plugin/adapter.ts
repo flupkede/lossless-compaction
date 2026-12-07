@@ -105,14 +105,14 @@ export function contextChars(messages: readonly OcMessage[]): number {
   return total;
 }
 
-/** Removes reasoning parts outside the last `keepRecent` messages; a message
- * that would end up empty stays whole so positions (ages, probs) never shift. */
-export function stripOldReasoning(
-  messages: readonly OcMessage[],
-  keepRecent: number,
-): { messages: OcMessage[]; stripped: number } {
+/** Removes reasoning parts before the current turn (the last user message):
+ * providers may require the in-flight tool loop's reasoning, older turns are
+ * spent. A message that would end up empty stays whole so positions (ages,
+ * probs) never shift. */
+export function stripOldReasoning(messages: readonly OcMessage[]): { messages: OcMessage[]; stripped: number } {
   let stripped = 0;
-  const cutoff = messages.length - Math.max(0, keepRecent);
+  let cutoff = messages.length - 1;
+  while (cutoff > 0 && messages[cutoff]!.role !== 'user') cutoff -= 1;
   const out = messages.map((message, index) => {
     if (index >= cutoff) return message;
     const parts = partsOf(message);

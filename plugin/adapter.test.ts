@@ -73,18 +73,29 @@ describe('stripOldReasoning', () => {
       { type: 'text', text },
     ],
   });
-  it('strips reasoning outside the recent window only', () => {
-    const messages = [assistant('a'), assistant('b'), assistant('c')];
-    const { messages: out, stripped } = stripOldReasoning(messages, 1);
+  const user: OcMessage = { role: 'user', content: [{ type: 'text', text: 'q' }] };
+  it('strips reasoning before the last user message only', () => {
+    const messages = [user, assistant('a'), assistant('b'), user, assistant('c'), assistant('d')];
+    const { messages: out, stripped } = stripOldReasoning(messages);
     expect(stripped).toBe(2);
-    expect(out.map((m) => m.content?.map((p) => p.type))).toEqual([['text'], ['text'], ['reasoning', 'text']]);
-    expect(out[2]).toBe(messages[2]);
+    expect(out.map((m) => m.content?.map((p) => p.type))).toEqual([
+      ['text'],
+      ['text'],
+      ['text'],
+      ['text'],
+      ['reasoning', 'text'],
+      ['reasoning', 'text'],
+    ]);
+    expect(out[4]).toBe(messages[4]);
+  });
+  it('strips nothing without a user message', () => {
+    expect(stripOldReasoning([assistant('a'), assistant('b')]).stripped).toBe(0);
   });
   it('keeps a reasoning-only message whole so positions never shift', () => {
     const only: OcMessage = { role: 'assistant', content: [{ type: 'reasoning', text: 'think' }] };
-    const { messages: out, stripped } = stripOldReasoning([only, assistant('b')], 0);
+    const { messages: out, stripped } = stripOldReasoning([only, assistant('b'), user]);
     expect(out[0]).toBe(only);
-    expect(out).toHaveLength(2);
+    expect(out).toHaveLength(3);
     expect(stripped).toBe(1);
   });
 });
