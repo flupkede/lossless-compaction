@@ -26,9 +26,12 @@ describe('numCtxFor', () => {
     expect(numCtxFor(2_000, 1, 32_768)).toBe(8192);
   });
   it('rounds up to the next bucket so the loaded runner is reused', () => {
-    expect(numCtxFor(30_000, 30, 32_768)).toBe(16_384); // ~7.5k prompt + ~1.7k gen
-    expect(numCtxFor(60_000, 100, 32_768)).toBe(24_576); // ~15k prompt + ~5k gen
-    expect(numCtxFor(90_000, 200, 32_768)).toBe(32_768); // ~22.5k prompt + ~9.8k gen
+    expect(numCtxFor(30_000, 30, 32_768)).toBe(16_384); // ~10k prompt + ~1.7k gen
+    expect(numCtxFor(55_000, 100, 32_768)).toBe(24_576); // ~18.3k prompt + ~5k gen
+    expect(numCtxFor(90_000, 200, 32_768)).toBe(32_768); // ~30k prompt + ~9.8k gen
+  });
+  it('sizes a dense 17.3k-token live prompt above the 16K bucket', () => {
+    expect(numCtxFor(57_000, 12, 32_768)).toBe(24_576);
   });
   it('caps at max, keeping the old over-limit 400 behavior', () => {
     expect(numCtxFor(200_000, 500, 32_768)).toBe(32_768);
@@ -202,5 +205,35 @@ describe('createShimServer', () => {
     }
     expect(JSON.parse(bodies[0]!).keep_alive).toBeUndefined();
     expect(JSON.parse(bodies[1]!).keep_alive).toBe('1h');
+  });
+
+  it('keeps the largest bucket until an idle gap resets it', async () => {
+    const ctxs: number[] = [];
+    const fetcher = (async (url: unknown, init?: { body?: string }) => {
+      ctxs.push(JSON.parse(init?.body ?? '{}').options.num_ctx);
+      return {
+        ok: true,
+        json: async () => ({ message: { content: '{"call_1":{"noul":0.9}}' } }),
+      } as Response;
+    }) as unknown as typeof fetch;
+    const send = async (port: number, state: string) =>
+      fetch(`http://127.0.0.1:${port}/v1/systemone`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ state, questions: { call_1: { type: 'noul', instructions: 'i' } } }),
+      });
+    for (const stickyResetMs of [60_000, 0]) {
+      const server = createShimServer({ port: 0, stickyResetMs }, fetcher);
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+      const port = (server.address() as AddressInfo).port;
+      try {
+        await send(port, 'x'.repeat(30_000));
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        await send(port, 's');
+      } finally {
+        server.close();
+      }
+    }
+    expect(ctxs).toEqual([16_384, 16_384, 16_384, 8192]);
   });
 });

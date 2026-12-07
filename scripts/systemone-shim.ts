@@ -20,6 +20,8 @@ export interface ShimOptions {
   numCtx: number;
   /** ollama keep_alive for the judge model (e.g. '30m', '1h'); unset = server default (5m). */
   keepAlive?: string;
+  /** Idle gap after which the sticky num_ctx bucket falls back to per-request sizing. */
+  stickyResetMs: number;
 }
 
 const DEFAULTS: ShimOptions = {
@@ -27,10 +29,10 @@ const DEFAULTS: ShimOptions = {
   ollamaUrl: 'http://127.0.0.1:11434',
   model: 'fast-compaction',
   numCtx: 32768,
+  stickyResetMs: 30 * 60_000,
 };
 
-/** KV-cache bucket for a judge request: prompt chars/4 (the repo's token
- * proxy) + a generation estimate that scales with the question count
+/** KV-cache bucket for a judge request: prompt chars/3 + a generation estimate that scales with the question count
  * (measured ~33 tokens per answer on the val set) + margin, rounded UP
  * to the next bucket so consecutive requests reuse the loaded runner.
  * VRAM scales with the bucket: 8K ctx ≈ 1.7 GB resident vs 3.2 GB at 32K
@@ -40,10 +42,9 @@ const DEFAULTS: ShimOptions = {
 export function numCtxFor(promptChars: number, questionCount: number, max: number): number {
   const buckets = [8192, 16384, 24576, 32768].filter((bucket) => bucket <= max);
   const pool = buckets.length > 0 ? buckets : [max];
-  // chars/4 undershot the real tokenizer by ~2% on a 24.6k-token state
-  // (Dec 4: 400 at the 24576 wall); 5% headroom keeps big states one
-  // bucket up instead of failing the request.
-  const promptTokens = Math.ceil(promptChars / 3.8);
+  // live states tokenize at <=3.3 chars/token (Dec 7: 17.3k-token prompts
+  // 400'd in the 16K bucket at /3.8)
+  const promptTokens = Math.ceil(promptChars / 3);
   const genTokens = Math.max(512, questionCount * 48 + 256);
   const need = promptTokens + genTokens + 512;
   return pool.find((bucket) => bucket >= need) ?? max;
@@ -132,6 +133,11 @@ function respond(res: ServerResponse, status: number, body: string): void {
 
 export function createShimServer(options: Partial<ShimOptions>, fetcher: typeof fetch = fetch): Server {
   const config = { ...DEFAULTS, ...options };
+  // The bucket only grows while the judge stays loaded: every bucket change
+  // reloads the runner, and concurrent sessions flipping between buckets
+  // stalled requests for minutes (Dec 7). An idle gap resets it.
+  let stickyCtx = 0;
+  let lastRequestAt = 0;
   return createServer(async (req: IncomingMessage, res: ServerResponse) => {
     res.on('error', () => undefined);
     if (req.method !== 'POST') {
@@ -159,7 +165,10 @@ export function createShimServer(options: Partial<ShimOptions>, fetcher: typeof 
       ];
       const t0 = Date.now();
       const promptChars = JSON.stringify(messages).length;
-      const numCtx = numCtxFor(promptChars, Object.keys(body.questions).length, config.numCtx);
+      if (t0 - lastRequestAt > config.stickyResetMs) stickyCtx = 0;
+      lastRequestAt = t0;
+      const numCtx = Math.max(stickyCtx, numCtxFor(promptChars, Object.keys(body.questions).length, config.numCtx));
+      stickyCtx = numCtx;
       const upstream = await fetcher(`${config.ollamaUrl}/api/chat`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
@@ -211,6 +220,6 @@ if (process.argv[1] && process.argv[1].endsWith('systemone-shim.ts')) {
   const numCtx = Number(stringFlag('num-ctx') ?? DEFAULTS.numCtx);
   const keepAlive = stringFlag('keep-alive');
   createShimServer({ port, ollamaUrl, model, numCtx, keepAlive }).listen(port, () => {
-    console.log(`systemone-shim: listening on :${port}, ollama ${ollamaUrl}, model ${model}, num_ctx <=${numCtx} (bucketed), keep_alive ${keepAlive ?? 'server default'}`);
+    console.log(`systemone-shim: listening on :${port}, ollama ${ollamaUrl}, model ${model}, num_ctx <=${numCtx} (bucketed, sticky), keep_alive ${keepAlive ?? 'server default'}`);
   });
 }
