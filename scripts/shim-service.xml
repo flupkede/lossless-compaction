@@ -8,5 +8,5 @@
   <startmode>Automatic</startmode>
   <depend>fast-compaction-ollama</depend>
   <onfailure action="restart" delaySec="5"/>
-  <log mode="roll"/>
+  <log mode="append"/>
 </service>
