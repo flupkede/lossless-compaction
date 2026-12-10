@@ -409,14 +409,16 @@ export default Plugin.define({
         event.messages = restoreMessages(list.messages, event.messages as OcMessage[]) as typeof event.messages;
         // the host's token counter is invisible to us (opencode persists
         // nothing per call); this row is the only window on what the model
-        // actually receives after the restore. chars is a JSON.stringify
-        // proxy — consistent across rows, not comparable to charsBefore
+        // actually receives after the restore. chars is contextChars — the
+        // same metric as the compaction row's charsBefore/charsAfter (the
+        // former JSON.stringify proxy allocated the whole transcript on
+        // every context event and was not comparable to those)
         ledger_({
           ts: new Date().toISOString(),
           session: event.sessionID,
           outcome: 'restore',
           messages: event.messages.length,
-          chars: JSON.stringify(event.messages).length,
+          chars: contextChars(event.messages as OcMessage[]),
         });
       } catch {
         // storage failure must never break the model call
