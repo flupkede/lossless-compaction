@@ -244,6 +244,7 @@ export function markerSummary(stats: {
   callsDropped: number;
   charsBefore: number;
   charsAfter: number;
+  ms: number;
 }): string {
   // ~4 chars/token: an estimate, but the only size unit the plugin has
   const k = (chars: number) => `${Math.round(chars / 4 / 1000)}K`;
@@ -252,9 +253,11 @@ export function markerSummary(stats: {
       ? `; context ~${k(stats.charsBefore)} → ~${k(stats.charsAfter)}` +
         ` (-${Math.round((1 - stats.charsAfter / stats.charsBefore) * 100)}%)`
       : '';
+  const totalSecs = Math.round(stats.ms / 1000);
+  const processed = `${Math.floor(totalSecs / 60)}:${String(totalSecs % 60).padStart(2, '0')}`;
   return (
-    `${SUMMARY_PREFIX} compacted: ${stats.messagesAfter} of ${stats.messagesBefore} messages kept verbatim` +
-    ` (${stats.callsDropped} calls dropped${context}).`
+    `${SUMMARY_PREFIX} ${stats.messagesAfter} of ${stats.messagesBefore} messages kept verbatim` +
+    `; ${stats.callsDropped} calls dropped${context}; processed in ${processed}.`
   );
 }
 

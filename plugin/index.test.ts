@@ -61,6 +61,7 @@ const stats = {
   callsDropped: 0,
   charsBefore: 40_000,
   charsAfter: 10_000,
+  ms: 107_000,
 };
 
 describe('fast-compaction plugin hooks', () => {
@@ -83,7 +84,7 @@ describe('fast-compaction plugin hooks', () => {
     // pin the marker content: counts, calls dropped and the context segment,
     // measured on the real message lists rather than the judge's stats
     expect((event as { result?: { summary: string } }).result?.summary).toBe(
-      '[fast-compaction] compacted: 2 of 4 messages kept verbatim (0 calls dropped; context ~10K → ~10K (-0%)).',
+      '[fast-compaction] 2 of 4 messages kept verbatim; 0 calls dropped; context ~10K → ~10K (-0%); processed in 1:47.',
     );
   });
 
