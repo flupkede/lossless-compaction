@@ -152,6 +152,7 @@ export function createShimServer(options: Partial<ShimOptions>, fetcher: typeof 
         keepThreshold?: number;
       };
       const model = body.model || config.model;
+      const questionCount = Object.keys(body.questions).length;
       const messages = [
         { role: 'system', content: JUDGE_SYSTEM_PROMPT },
         {
@@ -167,7 +168,7 @@ export function createShimServer(options: Partial<ShimOptions>, fetcher: typeof 
       const promptChars = JSON.stringify(messages).length;
       if (t0 - lastRequestAt > config.stickyResetMs) stickyCtx = 0;
       lastRequestAt = t0;
-      const numCtx = Math.max(stickyCtx, numCtxFor(promptChars, Object.keys(body.questions).length, config.numCtx));
+      const numCtx = Math.max(stickyCtx, numCtxFor(promptChars, questionCount, config.numCtx));
       stickyCtx = numCtx;
       const upstream = await fetcher(`${config.ollamaUrl}/api/chat`, {
         method: 'POST',
@@ -178,9 +179,17 @@ export function createShimServer(options: Partial<ShimOptions>, fetcher: typeof 
           stream: false,
           // large question sets truncate at the model's 4096 default: the answer
           // JSON alone is ~4.8k tokens for 146 questions (Nov 29: 25/320 val
-          // examples died as unparseable JSON; request options override the model)
+          // examples died as unparseable JSON; request options override the
+          // model). A live batch is ≤12 questions ≈ 400 reply tokens, so the
+          // cap scales with the question count: a runaway reply now burns
+          // ~17 s instead of the ~110 s a flat 8192 cap cost (Dec 14: two
+          // runaways of 117 s/186 s, both still unparseable).
           ...(config.keepAlive ? { keep_alive: config.keepAlive } : {}),
-          options: { temperature: 0, num_ctx: numCtx, num_predict: 8192 },
+          options: {
+            temperature: 0,
+            num_ctx: numCtx,
+            num_predict: Math.min(8192, 512 + 64 * questionCount),
+          },
         }),
       });
       if (!upstream.ok) {

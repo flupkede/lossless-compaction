@@ -116,9 +116,11 @@ describe('createShimServer', () => {
       expect(sent.stream).toBe(false);
       // large question sets need > the model's 4096 default: 146 questions
       // alone produce ~4.8k tokens of answer JSON (Nov 29: 25/320 truncated).
+      // num_predict scales with the question count (512 + 64/question, capped
+      // at 8192) so a runaway reply is bounded; this 1-question fixture gets 576.
       // num_ctx is bucketed to the request size: this tiny fixture lands in
       // the 8K bucket, so the KV cache (and VRAM) scales with the request.
-      expect(sent.options).toEqual({ temperature: 0, num_ctx: 8192, num_predict: 8192 });
+      expect(sent.options).toEqual({ temperature: 0, num_ctx: 8192, num_predict: 576 });
       expect(sent.messages[0].role).toBe('system');
       expect(JSON.parse(sent.messages[1].content)).toEqual({
         state: 's',
